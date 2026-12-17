@@ -144,7 +144,7 @@ test("TUI status explains connected, config-error, auth-protected, and unreachab
   assert.equal(toasts.at(-1).variant, "success")
 })
 
-test("TUI plugin registers live footer status slots and updates them with proxy status", async () => {
+test("TUI plugin registers a live sidebar status slot and updates it with proxy status", async () => {
   const theme = {
     muted: "#888",
     text: {
@@ -208,12 +208,9 @@ test("TUI plugin registers live footer status slots and updates them with proxy 
   })
   const cleanup = plugin.setup(context)
   await new Promise((resolve) => setTimeout(resolve, 0))
-  assert.equal(slots.length, 3)
-  assert.equal(slots[0].append, "home.footer.status")
-  assert.equal(slots[1].append, "prompt.footer.status")
-  assert.equal(slots[2].prepend, "sidebar.content")
+  assert.equal(slots.length, 1)
+  assert.equal(slots[0].prepend, "sidebar.content")
   let rendered = slots[0].render()
-  assert.equal(slots[2].render().props.children, "● LLM proxy connected")
   assert.equal(rendered.type, "text")
   assert.equal(rendered.props.children, "● LLM proxy connected")
   assert.equal(rendered.props.fg, "#1f0")

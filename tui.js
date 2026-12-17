@@ -168,7 +168,7 @@ export function createTuiPlugin(deps = {}) {
           runtime = await (runtimePromise ?? loadTuiRuntime())
         } catch {
           // Older TUI hosts may not expose the Solid/OpenTUI runtime. The
-          // slash command still works without the footer status contribution.
+          // slash command still works without the sidebar status contribution.
           return
         }
         if (disposed || !runtime?.createSignal || !runtime?.jsx) return
@@ -204,18 +204,11 @@ export function createTuiPlugin(deps = {}) {
           },
         })
         const unregisters = []
-        const claims = [
-          { append: "home.footer.status" },
-          { append: "prompt.footer.status" },
-          { prepend: "sidebar.content" },
-        ]
-        for (const claim of claims) {
-          try {
-            const unregister = context.ui.slot({ ...claim, render })
-            if (typeof unregister === "function") unregisters.push(unregister)
-          } catch {
-            // A slot path may not exist on older TUI versions.
-          }
+        try {
+          const unregister = context.ui.slot({ prepend: "sidebar.content", render })
+          if (typeof unregister === "function") unregisters.push(unregister)
+        } catch {
+          // The sidebar slot may not exist on older TUI versions.
         }
         stopSlots = () => {
           disposed = true

@@ -172,7 +172,7 @@ The package exposes a `./tui` entrypoint for OpenCode versions with TUI plugin s
 - `/llm-proxy url` — show the dashboard URL without opening a browser.
 - `/llm-proxy status` — check the proxy overview (including auth status, backend, and passthrough state) and show a color-coded toast.
 
-The TUI also shows a live status indicator in the home footer, prompt footer, and at the top of the session sidebar (`● LLM proxy connected`, `○ LLM proxy offline`, `● LLM proxy auth`, or `! LLM proxy config`). It refreshes every 8 seconds and when `/llm-proxy status` runs.
+The TUI also shows a live status indicator at the top of the session sidebar (`● LLM proxy connected`, `○ LLM proxy offline`, `● LLM proxy auth`, or `! LLM proxy config`). It refreshes every 8 seconds and when `/llm-proxy status` runs.
 
 The command reads the same host, port, token, and config-file environment variables. The token is sent only to the local proxy's `/api/overview` endpoint for the status check.
 
