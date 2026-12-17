@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.13.1](https://github.com/KochC/opencode-llm-proxy/compare/v1.13.0...v1.13.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **deps:** refresh dev dependencies to clear npm audit advisories ([7b1f8de](https://github.com/KochC/opencode-llm-proxy/commit/7b1f8dee360121bdaa9ed3ba1d55d90e1e60799e))
+* **deps:** resolve lockfile packages from the public npm registry ([cd8b4a7](https://github.com/KochC/opencode-llm-proxy/commit/cd8b4a7cc2827ca904adbec76ed6f5ea26a6abfb))
+
 ## [1.13.0](https://github.com/KochC/opencode-llm-proxy/compare/v1.12.2...v1.13.0) (2026-11-11)
 
 
