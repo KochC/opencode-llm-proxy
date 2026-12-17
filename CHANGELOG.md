@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.14.0](https://github.com/KochC/opencode-llm-proxy/compare/v1.13.1...v1.14.0) (2026-12-17)
+
+
+### Features
+
+* add dashboard, management APIs, unified config, and TUI status ([2013a61](https://github.com/KochC/opencode-llm-proxy/commit/2013a6101ac2fbbf324ffd860ae8363d9fd59c87))
+
 ## [1.13.1](https://github.com/KochC/opencode-llm-proxy/compare/v1.13.0...v1.13.1) (2026-12-17)
 
 
