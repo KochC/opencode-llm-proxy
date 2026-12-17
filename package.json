@@ -78,10 +78,10 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "esbuild": "^0.28.1",
-    "eslint": "^10.14.0"
+    "esbuild": "^0.28.2",
+    "eslint": "^10.17.0"
   },
   "overrides": {
-    "minimatch": "^11.0.7"
+    "minimatch": "^11.0.13"
   }
 }
