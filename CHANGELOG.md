@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.14.1](https://github.com/KochC/opencode-llm-proxy/compare/v1.14.0...v1.14.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* show TUI proxy status only in the sidebar ([ddf2331](https://github.com/KochC/opencode-llm-proxy/commit/ddf2331a787e5da0ee597b4c430e257229cb3b70))
+
 ## [1.14.0](https://github.com/KochC/opencode-llm-proxy/compare/v1.13.1...v1.14.0) (2026-12-17)
 
 
