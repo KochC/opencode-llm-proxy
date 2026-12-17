@@ -3,6 +3,11 @@
   "version": "1.13.1",
   "description": "Local AI gateway for OpenCode with tool/function calling — use any model via OpenAI, Anthropic, or Gemini API format",
   "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./tui": "./tui.js",
+    "./package.json": "./package.json"
+  },
   "type": "module",
   "engines": {
     "node": ">=20.19.0",
@@ -11,11 +16,14 @@
   "files": [
     "index.js",
     "canonical-messages.js",
+    "dashboard.js",
     "metrics.js",
     "remote-media.js",
     "opencode-v2.js",
+    "tui.js",
     "dist/llm-proxy.js",
     "mcp-tool-bridge.js",
+    "llm-proxy.schema.json",
     "README.md",
     "LICENSE",
     "docs/"
@@ -66,13 +74,25 @@
   },
   "peerDependencies": {
     "@opencode/plugin": ">=2.0.0",
-    "opencode-ai": ">=1.0.0 <2"
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "opencode-ai": ">=1.0.0 <2",
+    "solid-js": ">=1.9.0"
   },
   "peerDependenciesMeta": {
     "@opencode/plugin": {
       "optional": true
     },
+    "@opentui/core": {
+      "optional": true
+    },
+    "@opentui/solid": {
+      "optional": true
+    },
     "opencode-ai": {
+      "optional": true
+    },
+    "solid-js": {
       "optional": true
     }
   },

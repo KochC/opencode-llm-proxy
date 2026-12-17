@@ -52,7 +52,21 @@ Browser origins are denied by default. Configure an explicit JSON allowlist with
 
 The proxy enforces request timeouts, request/media size limits, active-request and queue limits, and tool-bridge acquisition timeouts. Tune the corresponding variables documented in the README for your host capacity. Temporary OpenCode sessions are deleted after requests by default; enable `OPENCODE_LLM_PROXY_KEEP_SESSIONS` only when retained sessions are needed for diagnostics.
 
+## Dashboard and management API
+
+`GET /ui` serves a static dashboard shell without requiring a bearer token so a browser can load the page and prompt for a token. The shell contains no configuration, model data, or secrets, has a restrictive Content-Security-Policy (no external scripts, styles, fonts, or connections), and all data endpoints under `/api/*` require the normal bearer-token authentication. When a token is configured, the dashboard keeps it in `sessionStorage` for the current tab only.
+
+The dashboard and API redact secrets: passthrough API keys are reported only as configured/not set, base URLs have credentials and query strings removed, and client snippets use a `<YOUR_PROXY_TOKEN>` placeholder. If a passthrough base URL contains hidden credentials/query parts, the Settings API returns the redacted form and preserves the hidden parts when the field is saved unchanged. Bearer tokens are never returned by the API and cannot be edited through `PUT /api/config`; edit the config file or environment instead.
+
+`PUT /api/config` and `POST /api/config` require bearer authentication when tokens are configured (or loopback-only binding otherwise). They validate the complete config before writing it atomically with mode `600` and hot-reloading, so invalid edits do not overwrite or replace the last good runtime config. A config file that is already invalid JSON is not overwritten by the settings API; fix it manually first.
+
+Request inspection captures sensitive material: for the last 200 proxied requests, the in-memory ring buffer stores up to 128 KiB of request body, an 8,000-character response preview, and extracted tool-call arguments (the list endpoint omits bodies/previews; detail requires the normal bearer-token authentication). Prompts, tool arguments, and responses may contain secrets or personal data. Replaying a request re-executes it with your configured provider access and may incur provider cost; replays are logged as new requests. Treat an authenticated browser tab as you would any other bearer-token client, and keep the dashboard on localhost or a trusted network like the rest of the proxy.
+
 Multimodal inputs are accepted only through supported content shapes and are checked against model capabilities. Structured-output schemas and supported generation controls are validated. Maximum-token controls are accepted for client compatibility but cannot currently be enforced by the OpenCode SDK; other unsupported OpenAI/Anthropic controls are rejected rather than silently accepted.
+
+## Unified config file and hot reload
+
+The unified config file (`OPENCODE_LLM_PROXY_CONFIG` or `~/.config/opencode/llm-proxy.json`) may contain bearer `tokens` and a passthrough `apiKey`, so treat it as a secret: keep it local, mode `600`, and outside version control. The dashboard/API writes it atomically with mode `600`. Environment variables are snapshotted at plugin start and take precedence over file values (tokens are combined across both). File changes are validated and hot-reloaded; invalid edits keep the last good configuration active and report the error through the authenticated management API. Changing `server.host` or `server.port` requires restarting the plugin. Keep the config path inside a directory only trusted local users can write, because anyone who can edit it can change aliases, CORS, limits, or upstream passthrough settings.
 
 ## Remote media fetching
 
@@ -70,12 +84,12 @@ Do not add `http` to `OPENCODE_LLM_PROXY_REMOTE_MEDIA_ALLOWED_SCHEMES` unless tr
 
 ## Direct upstream passthrough
 
-Passthrough is a second, separate egress path. When enabled, requests for matching models are forwarded verbatim to the `baseUrl` in `OPENCODE_LLM_PROXY_PASSTHROUGH_CONFIG` (default `~/.config/opencode/llm-proxy-passthrough.json`). The proxy does not validate that endpoint for SSRF or allowlist reasons: it is an operator-supplied upstream, not user-supplied remote media.
+Passthrough is a second, separate egress path. When enabled, requests for matching models are forwarded verbatim to the `baseUrl` in the unified config file's `passthrough` section or in `OPENCODE_LLM_PROXY_PASSTHROUGH_CONFIG` (default `~/.config/opencode/llm-proxy-passthrough.json`). The proxy does not validate that endpoint for SSRF or allowlist reasons: it is an operator-supplied upstream, not user-supplied remote media.
 
-Treat the config file as a secret and keep it local, mode `600`, and outside version control:
+Treat the passthrough config as a secret and keep it local, mode `600`, and outside version control:
 
 - It can contain an internal endpoint and an `apiKey`.
-- The default path is outside the repository, and `llm-proxy-passthrough.json` is git-ignored.
+- The default path is outside the repository, and `llm-proxy-passthrough.json` is git-ignored (keep `llm-proxy.json` there too).
 - The proxy applies the configured credential to both the upstream request and the `GET /v1/models` probe. Caller credentials are never forwarded.
 - Hop-by-hop headers, `host`, `content-length`, and caller auth headers are stripped before forwarding.
 - The request body is read with the `OPENCODE_LLM_PROXY_MAX_REQUEST_BYTES` cap before forwarding, so a client cannot make the proxy buffer an unbounded body.
@@ -92,5 +106,7 @@ Enabling passthrough grants every authenticated proxy client the same upstream a
 - [ ] Firewall restricts inbound access to known hosts
 - [ ] Tool-using clients are trusted and reviewed
 - [ ] Remote media remains disabled, or its HTTPS-only limits are reviewed
-- [ ] Passthrough config stays local (mode `600`) and uses a least-privilege upstream key
+- [ ] Unified config and passthrough files stay local (mode `600`) and use least-privilege upstream keys
+- [ ] Dashboard access is limited like any other bearer-token client
+- [ ] Request-log sensitivity (bodies, tool arguments, response previews) is acceptable for the host
 - [ ] Tokens never written to logs

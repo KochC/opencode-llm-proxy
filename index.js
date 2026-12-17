@@ -1,9 +1,9 @@
 import { fileURLToPath } from "node:url"
 import { Buffer } from "node:buffer"
 import { timingSafeEqual } from "node:crypto"
-import { readFileSync } from "node:fs"
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import {
   adaptAnthropic,
   adaptGemini,
@@ -14,6 +14,7 @@ import {
 import { getMetrics } from "./metrics.js"
 import { MediaError, prepareMedia } from "./remote-media.js"
 import { capMaxTokens, createV2Backend } from "./opencode-v2.js"
+import { DASHBOARD_HTML } from "./dashboard.js"
 
 const STATE_KEY = "__opencodeOpenAIProxyState"
 const BRIDGE_SCRIPT_PATH = fileURLToPath(new URL("./mcp-tool-bridge.js", import.meta.url))
@@ -23,6 +24,24 @@ function getState() {
     globalThis[STATE_KEY] = { started: false }
   }
   return globalThis[STATE_KEY]
+}
+
+function readProxyVersion() {
+  for (const relative of ["./package.json", "../package.json"]) {
+    try {
+      return JSON.parse(readFileSync(new URL(relative, import.meta.url), "utf8")).version ?? "unknown"
+    } catch {
+      // Try the next location; the bundled file lives under dist/.
+    }
+  }
+  return "unknown"
+}
+
+const PROXY_VERSION = readProxyVersion()
+
+function isLoopbackHost(hostname) {
+  const normalizedHost = String(hostname ?? "").replace(/^\[|\]$/g, "")
+  return normalizedHost === "localhost" || normalizedHost === "::1" || normalizedHost.startsWith("127.") || normalizedHost.startsWith("::ffff:127.")
 }
 
 const DEFAULTS = Object.freeze({
@@ -61,8 +80,8 @@ class ProxyError extends Error {
   }
 }
 
-function integerEnv(name, fallback, { min = 0, max = Number.MAX_SAFE_INTEGER } = {}) {
-  const raw = process.env[name]
+function integerEnv(name, fallback, { min = 0, max = Number.MAX_SAFE_INTEGER } = {}, env = process.env) {
+  const raw = env[name]
   if (raw === undefined || raw.trim() === "") return fallback
   const value = Number(raw)
   if (!Number.isSafeInteger(value) || value < min || value > max) {
@@ -71,8 +90,8 @@ function integerEnv(name, fallback, { min = 0, max = Number.MAX_SAFE_INTEGER } =
   return value
 }
 
-function jsonArrayEnv(name) {
-  const raw = process.env[name]
+function jsonArrayEnv(name, env = process.env) {
+  const raw = env[name]
   if (!raw?.trim()) return []
   try {
     const value = JSON.parse(raw)
@@ -83,8 +102,8 @@ function jsonArrayEnv(name) {
   }
 }
 
-function objectEnv(name) {
-  const raw = process.env[name]
+function objectEnv(name, env = process.env) {
+  const raw = env[name]
   if (!raw?.trim()) return {}
   try {
     const value = JSON.parse(raw)
@@ -95,50 +114,347 @@ function objectEnv(name) {
   }
 }
 
-function booleanEnv(name, fallback = false) {
-  const raw = process.env[name]
+function booleanEnv(name, fallback = false, env = process.env) {
+  const raw = env[name]
   if (raw === undefined || raw.trim() === "") return fallback
   if (raw === "true") return true
   if (raw === "false") return false
   throw new ProxyError(`${name} must be 'true' or 'false'.`, 500, "invalid_config")
 }
 
-function jsonArrayEnvDefault(name, fallback) {
-  return process.env[name]?.trim() ? jsonArrayEnv(name) : [...fallback]
+function snapshotConfigEnv(env = process.env) {
+  const snapshot = {}
+  for (const [name, value] of Object.entries(env)) {
+    if ((name.startsWith("OPENCODE_LLM_PROXY_") || name === "HOME" || name === "USERPROFILE") && value !== undefined) {
+      snapshot[name] = value
+    }
+  }
+  return snapshot
 }
 
-function loadConfig() {
-  const legacyToken = process.env.OPENCODE_LLM_PROXY_TOKEN?.trim()
-  const configuredOrigin = process.env.OPENCODE_LLM_PROXY_CORS_ORIGIN?.trim()
-  const origins = jsonArrayEnv("OPENCODE_LLM_PROXY_CORS_ORIGINS")
-  if (configuredOrigin) origins.push(configuredOrigin)
-  const maxRequestBytes = integerEnv("OPENCODE_LLM_PROXY_MAX_REQUEST_BYTES", DEFAULTS.maxRequestBytes, { min: 1, max: 100 * 1024 * 1024 })
+const CONFIG_FILE_SECTIONS = {
+  server: new Set(["host", "port"]),
+  limits: new Set([
+    "requestTimeoutMs",
+    "idleTimeoutSeconds",
+    "maxRequestBytes",
+    "maxConcurrentRequests",
+    "maxQueuedRequests",
+    "bridgeAcquireTimeoutMs",
+    "bridgeMaxQueue",
+    "deleteTimeoutMs",
+    "keepSessions",
+  ]),
+  cors: new Set(["origins", "allowPrivateNetwork"]),
+  metrics: new Set(["enabled"]),
+  remoteMedia: new Set(["enabled", "allowedSchemes", "maxBytes", "maxItems", "maxTotalItems", "maxRedirects", "timeoutMs"]),
+  passthrough: new Set(["baseUrl", "prefix", "unprefixed", "apiKey", "authHeader"]),
+}
+const CONFIG_FILE_KEYS = new Set(["$schema", "server", "tokens", "limits", "cors", "aliases", "metrics", "remoteMedia", "passthrough"])
+
+function homeFromEnv(env) {
+  return env.HOME?.trim() || env.USERPROFILE?.trim() || homedir()
+}
+
+function unifiedConfigPath(env = process.env) {
+  return env.OPENCODE_LLM_PROXY_CONFIG?.trim() || join(homeFromEnv(env), ".config", "opencode", "llm-proxy.json")
+}
+
+function defaultPassthroughConfigPath(env = process.env) {
+  return env.OPENCODE_LLM_PROXY_PASSTHROUGH_CONFIG?.trim()
+    || join(homeFromEnv(env), ".config", "opencode", "llm-proxy-passthrough.json")
+}
+
+function configSection(value, name) {
+  if (value === undefined) return {}
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new ProxyError(`${name} must be a JSON object.`, 500, "invalid_config")
+  }
+  return value
+}
+
+function checkConfigKeys(section, name) {
+  const allowed = CONFIG_FILE_SECTIONS[name]
+  if (!allowed) return
+  for (const key of Object.keys(section)) {
+    if (!allowed.has(key)) throw new ProxyError(`Unknown config field '${name}.${key}'.`, 500, "invalid_config")
+  }
+}
+
+function configInt(value, name, fallback, min, max) {
+  if (value === undefined) return fallback
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new ProxyError(`${name} must be an integer between ${min} and ${max}.`, 500, "invalid_config")
+  }
+  return value
+}
+
+function configOptionalInt(value, name, min, max) {
+  if (value === undefined) return undefined
+  return configInt(value, name, 0, min, max)
+}
+
+function configBool(value, name, fallback = false) {
+  if (value === undefined) return fallback
+  if (typeof value !== "boolean") throw new ProxyError(`${name} must be true or false.`, 500, "invalid_config")
+  return value
+}
+
+function configString(value, name, fallback) {
+  if (value === undefined) return fallback
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new ProxyError(`${name} must be a non-empty string.`, 500, "invalid_config")
+  }
+  return value.trim()
+}
+
+function configStringList(value, name, fallback) {
+  if (value === undefined) return [...fallback]
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string" || !entry.trim())) {
+    throw new ProxyError(`${name} must be an array of non-empty strings.`, 500, "invalid_config")
+  }
+  return value.map((entry) => entry.trim())
+}
+
+function parsePassthroughObject(parsed) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { config: null, error: "passthrough must be a JSON object" }
+  }
+  if (typeof parsed.baseUrl !== "string" || parsed.baseUrl.trim() === "") return { config: null, error: "baseUrl is required" }
+  let url
+  try {
+    url = new URL(parsed.baseUrl)
+  } catch {
+    return { config: null, error: "baseUrl must be a valid URL" }
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return { config: null, error: "baseUrl must use http or https" }
+  const prefix = typeof parsed.prefix === "string" ? parsed.prefix : ""
+  const unprefixed = parsed.unprefixed === true
+  // An empty prefix with unprefixed discovery disabled would make every
+  // request read and replay its body for no reason.
+  if (!prefix && !unprefixed) return { config: null, error: "prefix or unprefixed must be set" }
+  const apiKey = typeof parsed.apiKey === "string" && parsed.apiKey.trim() !== ""
+    ? parsed.apiKey
+    : undefined
+  const authHeader = typeof parsed.authHeader === "string" && parsed.authHeader.trim() !== ""
+    ? parsed.authHeader.trim().toLowerCase()
+    : "authorization"
+  if (RESERVED_AUTH_HEADERS.has(authHeader)) return { config: null, error: "authHeader cannot be a reserved framing or hop-by-hop header" }
+  // Reject an invalid header name or value at load time instead of failing a
+  // request: Headers rejects both, so a key with a newline cannot slip in.
+  try {
+    new Headers({ [authHeader]: apiKey ?? "probe" })
+  } catch {
+    return { config: null, error: "apiKey or authHeader is not a valid HTTP header" }
+  }
   return {
-    tokens: [...new Set([legacyToken, ...jsonArrayEnv("OPENCODE_LLM_PROXY_TOKENS")].filter(Boolean))],
+    config: {
+      prefix,
+      baseUrl: parsed.baseUrl.replace(/\/+$/, ""),
+      unprefixed,
+      apiKey,
+      authHeader,
+    },
+    error: null,
+  }
+}
+
+function normalizeConfigFile(doc) {
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+    throw new ProxyError("Config file must be a JSON object.", 500, "invalid_config")
+  }
+  for (const key of Object.keys(doc)) {
+    if (!CONFIG_FILE_KEYS.has(key)) throw new ProxyError(`Unknown config field '${key}'.`, 500, "invalid_config")
+  }
+
+  const server = configSection(doc.server, "server")
+  checkConfigKeys(server, "server")
+  const host = configString(server.host, "server.host", "127.0.0.1")
+  if (host.includes("/") || /\s/.test(host)) throw new ProxyError("server.host must be a hostname or IP address.", 500, "invalid_config")
+  const port = configInt(server.port, "server.port", 4010, 1, 65535)
+
+  let tokens = []
+  if (doc.tokens !== undefined) {
+    if (!Array.isArray(doc.tokens) || doc.tokens.some((token) => typeof token !== "string" || !token.trim())) {
+      throw new ProxyError("tokens must be an array of non-empty strings.", 500, "invalid_config")
+    }
+    tokens = [...new Set(doc.tokens.map((token) => token.trim()))]
+  }
+
+  const limits = configSection(doc.limits, "limits")
+  checkConfigKeys(limits, "limits")
+  const normalizedLimits = {
+    requestTimeoutMs: configInt(limits.requestTimeoutMs, "limits.requestTimeoutMs", DEFAULTS.requestTimeoutMs, 1, 3600000),
+    idleTimeoutSeconds: configOptionalInt(limits.idleTimeoutSeconds, "limits.idleTimeoutSeconds", 0, BUN_MAX_IDLE_TIMEOUT_SECONDS),
+    maxRequestBytes: configInt(limits.maxRequestBytes, "limits.maxRequestBytes", DEFAULTS.maxRequestBytes, 1, 100 * 1024 * 1024),
+    maxConcurrentRequests: configInt(limits.maxConcurrentRequests, "limits.maxConcurrentRequests", DEFAULTS.maxConcurrentRequests, 1, 1000),
+    maxQueuedRequests: configInt(limits.maxQueuedRequests, "limits.maxQueuedRequests", DEFAULTS.maxQueuedRequests, 0, 10000),
+    bridgeAcquireTimeoutMs: configInt(limits.bridgeAcquireTimeoutMs, "limits.bridgeAcquireTimeoutMs", DEFAULTS.bridgeAcquireTimeoutMs, 1, 3600000),
+    bridgeMaxQueue: configInt(limits.bridgeMaxQueue, "limits.bridgeMaxQueue", DEFAULTS.bridgeMaxQueue, 0, 10000),
+    deleteTimeoutMs: configInt(limits.deleteTimeoutMs, "limits.deleteTimeoutMs", 5000, 100, 60000),
+    keepSessions: configBool(limits.keepSessions, "limits.keepSessions", false),
+  }
+
+  const cors = configSection(doc.cors, "cors")
+  checkConfigKeys(cors, "cors")
+  const corsOrigins = configStringList(cors.origins, "cors.origins", [])
+  const allowPrivateNetwork = configBool(cors.allowPrivateNetwork, "cors.allowPrivateNetwork", false)
+
+  let aliases = {}
+  if (doc.aliases !== undefined) {
+    const issues = validateModelAliases(doc.aliases)
+    if (issues.length > 0) throw new ProxyError(`aliases: ${issues.join("; ")}`, 500, "invalid_config")
+    aliases = { ...doc.aliases }
+  }
+
+  const metrics = configSection(doc.metrics, "metrics")
+  checkConfigKeys(metrics, "metrics")
+  const metricsEnabled = configBool(metrics.enabled, "metrics.enabled", false)
+
+  const remote = configSection(doc.remoteMedia, "remoteMedia")
+  checkConfigKeys(remote, "remoteMedia")
+  const remoteMedia = {
+    enabled: configBool(remote.enabled, "remoteMedia.enabled", false),
+    allowedSchemes: configStringList(remote.allowedSchemes, "remoteMedia.allowedSchemes", ["https"]),
+    maxBytes: configInt(remote.maxBytes, "remoteMedia.maxBytes", 1024 * 1024, 1, 100 * 1024 * 1024),
+    maxItems: configInt(remote.maxItems, "remoteMedia.maxItems", 4, 0, 10000),
+    maxTotalItems: configInt(remote.maxTotalItems, "remoteMedia.maxTotalItems", 64, 1, 10000),
+    maxRedirects: configInt(remote.maxRedirects, "remoteMedia.maxRedirects", 3, 0, 100),
+    timeoutMs: configInt(remote.timeoutMs, "remoteMedia.timeoutMs", 10000, 1, 3600000),
+  }
+
+  let passthrough = null
+  const passthroughDefined = Object.hasOwn(doc, "passthrough")
+  if (passthroughDefined && doc.passthrough !== null) {
+    const section = configSection(doc.passthrough, "passthrough")
+    checkConfigKeys(section, "passthrough")
+    const parsed = parsePassthroughObject(section)
+    if (parsed.error) throw new ProxyError(`passthrough: ${parsed.error}`, 500, "invalid_config")
+    passthrough = parsed.config
+  }
+
+  return {
+    server: { host, port },
+    tokens,
+    limits: normalizedLimits,
+    corsOrigins,
+    allowPrivateNetwork,
+    aliases,
+    metricsEnabled,
+    remoteMedia,
+    passthroughDefined,
+    passthrough,
+  }
+}
+
+let unifiedConfigCache = null
+
+function inspectUnifiedConfigFile(env = process.env) {
+  const path = unifiedConfigPath(env)
+  let stat
+  try {
+    stat = statSync(path)
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      const missing = { path, exists: false, mtimeMs: null, size: 0, ino: null, raw: null, fileConfig: null, error: null }
+      unifiedConfigCache = missing
+      return missing
+    }
+    return {
+      path,
+      exists: true,
+      mtimeMs: null,
+      size: 0,
+      ino: null,
+      raw: null,
+      fileConfig: null,
+      error: `Cannot read config file: ${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+  if (unifiedConfigCache
+    && unifiedConfigCache.exists
+    && unifiedConfigCache.path === path
+    && unifiedConfigCache.mtimeMs === stat.mtimeMs
+    && unifiedConfigCache.size === stat.size
+    && unifiedConfigCache.ino === stat.ino) {
+    return unifiedConfigCache
+  }
+  let raw = null
+  let fileConfig
+  let error = null
+  try {
+    raw = readFileSync(path, "utf8")
+    let parsed
+    try {
+      parsed = JSON.parse(raw)
+    } catch (parseError) {
+      throw new ProxyError(`Invalid JSON: ${parseError instanceof Error ? parseError.message : String(parseError)}`, 500, "invalid_config")
+    }
+    fileConfig = normalizeConfigFile(parsed)
+  } catch (readError) {
+    error = readError instanceof Error ? readError.message : String(readError)
+    fileConfig = null
+  }
+  unifiedConfigCache = { path, exists: true, mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino, raw, fileConfig, error }
+  return unifiedConfigCache
+}
+
+function loadConfig(env = process.env) {
+  const fileInfo = inspectUnifiedConfigFile(env)
+  const file = fileInfo.fileConfig
+  const legacyToken = env.OPENCODE_LLM_PROXY_TOKEN?.trim()
+  const configuredOrigin = env.OPENCODE_LLM_PROXY_CORS_ORIGIN?.trim()
+  const envOriginsSet = Boolean(env.OPENCODE_LLM_PROXY_CORS_ORIGINS?.trim()) || Boolean(configuredOrigin)
+  const origins = envOriginsSet ? jsonArrayEnv("OPENCODE_LLM_PROXY_CORS_ORIGINS", env) : [...(file?.corsOrigins ?? [])]
+  if (configuredOrigin) origins.push(configuredOrigin)
+  const flagEnvOr = (name, fallback) => {
+    const raw = env[name]
+    if (raw === undefined) return fallback
+    return raw === "true"
+  }
+  const serverHost = env.OPENCODE_LLM_PROXY_HOST?.trim() || file?.server.host || "127.0.0.1"
+  const serverPort = env.OPENCODE_LLM_PROXY_PORT?.trim()
+    ? integerEnv("OPENCODE_LLM_PROXY_PORT", 4010, { min: 1, max: 65535 }, env)
+    : (file?.server.port ?? 4010)
+  const maxRequestBytes = integerEnv(
+    "OPENCODE_LLM_PROXY_MAX_REQUEST_BYTES",
+    file?.limits.maxRequestBytes ?? DEFAULTS.maxRequestBytes,
+    { min: 1, max: 100 * 1024 * 1024 },
+    env,
+  )
+  const idleTimeoutSeconds = env.OPENCODE_LLM_PROXY_IDLE_TIMEOUT_SECONDS?.trim()
+    ? integerEnv("OPENCODE_LLM_PROXY_IDLE_TIMEOUT_SECONDS", 0, { min: 0, max: BUN_MAX_IDLE_TIMEOUT_SECONDS }, env)
+    : file?.limits.idleTimeoutSeconds
+  return {
+    server: { host: serverHost, port: serverPort },
+    tokens: [...new Set([legacyToken, ...jsonArrayEnv("OPENCODE_LLM_PROXY_TOKENS", env), ...(file?.tokens ?? [])].filter(Boolean))],
     corsOrigins: [...new Set(origins)],
-    allowPrivateNetwork: process.env.OPENCODE_LLM_PROXY_ALLOW_PRIVATE_NETWORK === "true",
-    requestTimeoutMs: integerEnv("OPENCODE_LLM_PROXY_REQUEST_TIMEOUT_MS", DEFAULTS.requestTimeoutMs, { min: 1, max: 3600000 }),
-    idleTimeoutSeconds: process.env.OPENCODE_LLM_PROXY_IDLE_TIMEOUT_SECONDS?.trim()
-      ? integerEnv("OPENCODE_LLM_PROXY_IDLE_TIMEOUT_SECONDS", 0, { min: 0, max: BUN_MAX_IDLE_TIMEOUT_SECONDS })
-      : undefined,
+    allowPrivateNetwork: flagEnvOr("OPENCODE_LLM_PROXY_ALLOW_PRIVATE_NETWORK", file?.allowPrivateNetwork ?? false),
+    requestTimeoutMs: integerEnv("OPENCODE_LLM_PROXY_REQUEST_TIMEOUT_MS", file?.limits.requestTimeoutMs ?? DEFAULTS.requestTimeoutMs, { min: 1, max: 3600000 }, env),
+    idleTimeoutSeconds,
     maxRequestBytes,
-    maxConcurrentRequests: integerEnv("OPENCODE_LLM_PROXY_MAX_CONCURRENT_REQUESTS", DEFAULTS.maxConcurrentRequests, { min: 1, max: 1000 }),
-    maxQueuedRequests: integerEnv("OPENCODE_LLM_PROXY_MAX_QUEUED_REQUESTS", DEFAULTS.maxQueuedRequests, { min: 0, max: 10000 }),
-    bridgeAcquireTimeoutMs: integerEnv("OPENCODE_LLM_PROXY_TOOL_BRIDGE_ACQUIRE_TIMEOUT_MS", DEFAULTS.bridgeAcquireTimeoutMs, { min: 1, max: 3600000 }),
-    bridgeMaxQueue: integerEnv("OPENCODE_LLM_PROXY_TOOL_BRIDGE_MAX_QUEUE", DEFAULTS.bridgeMaxQueue, { min: 0, max: 10000 }),
-    keepSessions: process.env.OPENCODE_LLM_PROXY_KEEP_SESSIONS === "true",
-    aliases: objectEnv("OPENCODE_LLM_PROXY_MODEL_ALIASES"),
-    metricsEnabled: booleanEnv("OPENCODE_LLM_PROXY_METRICS_ENABLED"),
+    maxConcurrentRequests: integerEnv("OPENCODE_LLM_PROXY_MAX_CONCURRENT_REQUESTS", file?.limits.maxConcurrentRequests ?? DEFAULTS.maxConcurrentRequests, { min: 1, max: 1000 }, env),
+    maxQueuedRequests: integerEnv("OPENCODE_LLM_PROXY_MAX_QUEUED_REQUESTS", file?.limits.maxQueuedRequests ?? DEFAULTS.maxQueuedRequests, { min: 0, max: 10000 }, env),
+    bridgeAcquireTimeoutMs: integerEnv("OPENCODE_LLM_PROXY_TOOL_BRIDGE_ACQUIRE_TIMEOUT_MS", file?.limits.bridgeAcquireTimeoutMs ?? DEFAULTS.bridgeAcquireTimeoutMs, { min: 1, max: 3600000 }, env),
+    bridgeMaxQueue: integerEnv("OPENCODE_LLM_PROXY_TOOL_BRIDGE_MAX_QUEUE", file?.limits.bridgeMaxQueue ?? DEFAULTS.bridgeMaxQueue, { min: 0, max: 10000 }, env),
+    deleteTimeoutMs: integerEnv("OPENCODE_LLM_PROXY_DELETE_TIMEOUT_MS", file?.limits.deleteTimeoutMs ?? 5000, { min: 100, max: 60000 }, env),
+    keepSessions: flagEnvOr("OPENCODE_LLM_PROXY_KEEP_SESSIONS", file?.limits.keepSessions ?? false),
+    aliases: env.OPENCODE_LLM_PROXY_MODEL_ALIASES?.trim()
+      ? objectEnv("OPENCODE_LLM_PROXY_MODEL_ALIASES", env)
+      : (file?.aliases ?? {}),
+    metricsEnabled: booleanEnv("OPENCODE_LLM_PROXY_METRICS_ENABLED", file?.metricsEnabled ?? false, env),
     remoteMedia: {
-      enabled: booleanEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_ENABLED"),
-      allowedSchemes: jsonArrayEnvDefault("OPENCODE_LLM_PROXY_REMOTE_MEDIA_ALLOWED_SCHEMES", ["https"]),
+      enabled: booleanEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_ENABLED", file?.remoteMedia.enabled ?? false, env),
+      allowedSchemes: env.OPENCODE_LLM_PROXY_REMOTE_MEDIA_ALLOWED_SCHEMES?.trim()
+        ? jsonArrayEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_ALLOWED_SCHEMES", env)
+        : [...(file?.remoteMedia.allowedSchemes ?? ["https"])],
       // Keep the media download budget independent: raising the JSON body cap
       // must not silently raise how much the proxy will fetch from remote URLs.
-      maxBytes: integerEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_BYTES", 1024 * 1024, { min: 1, max: 100 * 1024 * 1024 }),
-      maxItems: integerEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_ITEMS", 4, { min: 0, max: 10000 }),
-      maxTotalItems: integerEnv("OPENCODE_LLM_PROXY_MAX_MEDIA_ITEMS", 64, { min: 1, max: 10000 }),
-      maxRedirects: integerEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_REDIRECTS", 3, { min: 0, max: 100 }),
-      timeoutMs: integerEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_TIMEOUT_MS", 10000, { min: 1, max: 3600000 }),
+      maxBytes: integerEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_BYTES", file?.remoteMedia.maxBytes ?? 1024 * 1024, { min: 1, max: 100 * 1024 * 1024 }, env),
+      maxItems: integerEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_ITEMS", file?.remoteMedia.maxItems ?? 4, { min: 0, max: 10000 }, env),
+      maxTotalItems: integerEnv("OPENCODE_LLM_PROXY_MAX_MEDIA_ITEMS", file?.remoteMedia.maxTotalItems ?? 64, { min: 1, max: 10000 }, env),
+      maxRedirects: integerEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_REDIRECTS", file?.remoteMedia.maxRedirects ?? 3, { min: 0, max: 100 }, env),
+      timeoutMs: integerEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_TIMEOUT_MS", file?.remoteMedia.timeoutMs ?? 10000, { min: 1, max: 3600000 }, env),
     },
   }
 }
@@ -169,43 +485,188 @@ const RESERVED_AUTH_HEADERS = new Set([
 // Requests whose model matches are forwarded verbatim (minus the prefix), with
 // no OpenCode session and no tool bridge, so streaming, tools, and large bodies
 // behave exactly like the upstream API.
-function loadPassthroughConfig() {
-  const path = process.env.OPENCODE_LLM_PROXY_PASSTHROUGH_CONFIG
-    ?? join(homedir(), ".config", "opencode", "llm-proxy-passthrough.json")
-  try {
-    const parsed = JSON.parse(readFileSync(path, "utf8"))
-    if (typeof parsed?.baseUrl !== "string" || parsed.baseUrl.trim() === "") return null
-    const url = new URL(parsed.baseUrl)
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null
-    const prefix = typeof parsed.prefix === "string" ? parsed.prefix : ""
-    const unprefixed = parsed.unprefixed === true
-    // An empty prefix with unprefixed discovery disabled would make every
-    // request read and replay its body for no reason.
-    if (!prefix && !unprefixed) return null
-    const apiKey = typeof parsed.apiKey === "string" && parsed.apiKey.trim() !== ""
-      ? parsed.apiKey
-      : undefined
-    const authHeader = typeof parsed.authHeader === "string" && parsed.authHeader.trim() !== ""
-      ? parsed.authHeader.trim().toLowerCase()
-      : "authorization"
-    if (RESERVED_AUTH_HEADERS.has(authHeader)) return null
-    // Reject an invalid header name or value at load time instead of failing a
-    // request: Headers rejects both, so a key with a newline cannot slip in.
-    try {
-      new Headers({ [authHeader]: apiKey ?? "probe" })
-    } catch {
-      return null
-    }
+function inspectPassthroughConfig(env = process.env) {
+  const explicitPath = env.OPENCODE_LLM_PROXY_PASSTHROUGH_CONFIG?.trim()
+  const unified = inspectUnifiedConfigFile(env)
+  if (!explicitPath && unified.fileConfig?.passthroughDefined) {
     return {
-      prefix,
-      baseUrl: parsed.baseUrl.replace(/\/+$/, ""),
-      unprefixed,
-      apiKey,
-      authHeader,
+      path: unified.path,
+      exists: true,
+      source: "unified",
+      config: unified.fileConfig.passthrough,
+      error: null,
     }
+  }
+  const path = explicitPath || defaultPassthroughConfigPath(env)
+  const source = explicitPath ? "env" : "file"
+  let raw
+  try {
+    raw = readFileSync(path, "utf8")
+  } catch (error) {
+    if (error?.code === "ENOENT") return { path, exists: false, source, config: null, error: null }
+    return {
+      path,
+      exists: true,
+      source,
+      config: null,
+      error: `Cannot read passthrough config: ${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+  const fail = (error) => ({ path, exists: true, source, config: null, error })
+  try {
+    const parsed = JSON.parse(raw)
+    const result = parsePassthroughObject(parsed)
+    if (result.error) return fail(result.error)
+    return { path, exists: true, source, error: null, config: result.config }
+  } catch (error) {
+    return fail(`Invalid JSON: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+function upstreamUrlHasHiddenParts(value) {
+  if (!value) return false
+  try {
+    const url = new URL(value)
+    return Boolean(url.username || url.password || url.search || url.hash)
+  } catch {
+    return false
+  }
+}
+
+function redactUpstreamUrl(value) {
+  if (!value) return null
+  try {
+    const url = new URL(value)
+    url.username = ""
+    url.password = ""
+    url.search = ""
+    url.hash = ""
+    return url.toString().replace(/\/+$/, "")
   } catch {
     return null
   }
+}
+
+function editableUpstreamUrl(value) {
+  if (!value) return { value: null, redacted: false }
+  if (!upstreamUrlHasHiddenParts(value)) return { value, redacted: false }
+  return { value: redactUpstreamUrl(value), redacted: true }
+}
+
+function describePassthrough(info) {
+  const config = info.config
+  return {
+    path: info.path,
+    source: info.source ?? "file",
+    exists: info.exists,
+    enabled: Boolean(config),
+    error: info.error,
+    baseUrl: redactUpstreamUrl(config?.baseUrl),
+    prefix: config?.prefix ?? "",
+    unprefixed: config?.unprefixed ?? false,
+    authHeader: config?.authHeader ?? null,
+    apiKeyConfigured: Boolean(config?.apiKey),
+  }
+}
+
+function validateModelAliases(aliases) {
+  if (!isPlainObject(aliases)) return ["aliases must be a JSON object"]
+  const issues = []
+  for (const [name, value] of Object.entries(aliases)) {
+    if (typeof value === "string") {
+      if (!value.trim()) issues.push(`alias '${name}' has an empty target`)
+      continue
+    }
+    if (!Array.isArray(value) || value.length === 0 || value.some((target) => typeof target !== "string" || !target.trim())) {
+      issues.push(`alias '${name}' must be a model id or a non-empty array of model ids`)
+    }
+  }
+  return issues
+}
+
+function writePrivateJsonFile(path, data) {
+  mkdirSync(dirname(path), { recursive: true })
+  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`
+  try {
+    writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
+    renameSync(tmp, path)
+  } catch (error) {
+    try {
+      unlinkSync(tmp)
+    } catch {
+      // Best-effort cleanup of the partial file.
+    }
+    throw error
+  }
+}
+
+function readRawJsonObject(path, label = "Config file") {
+  let raw
+  try {
+    raw = readFileSync(path, "utf8")
+  } catch (error) {
+    if (error?.code === "ENOENT") return {}
+    throw new ProxyError(`Cannot read ${label.toLowerCase()}: ${error instanceof Error ? error.message : String(error)}`, 400, "invalid_config")
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new ProxyError(`${label} contains invalid JSON and was not overwritten. Fix it manually or delete it first.`, 400, "invalid_config")
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new ProxyError(`${label} must contain a JSON object.`, 400, "invalid_config")
+  }
+  return parsed
+}
+
+function configEnvOverrides(env = process.env) {
+  const names = [
+    "OPENCODE_LLM_PROXY_HOST",
+    "OPENCODE_LLM_PROXY_PORT",
+    "OPENCODE_LLM_PROXY_TOKEN",
+    "OPENCODE_LLM_PROXY_TOKENS",
+    "OPENCODE_LLM_PROXY_CORS_ORIGINS",
+    "OPENCODE_LLM_PROXY_CORS_ORIGIN",
+    "OPENCODE_LLM_PROXY_ALLOW_PRIVATE_NETWORK",
+    "OPENCODE_LLM_PROXY_REQUEST_TIMEOUT_MS",
+    "OPENCODE_LLM_PROXY_IDLE_TIMEOUT_SECONDS",
+    "OPENCODE_LLM_PROXY_MAX_REQUEST_BYTES",
+    "OPENCODE_LLM_PROXY_MAX_CONCURRENT_REQUESTS",
+    "OPENCODE_LLM_PROXY_MAX_QUEUED_REQUESTS",
+    "OPENCODE_LLM_PROXY_TOOL_BRIDGE_ACQUIRE_TIMEOUT_MS",
+    "OPENCODE_LLM_PROXY_TOOL_BRIDGE_MAX_QUEUE",
+    "OPENCODE_LLM_PROXY_DELETE_TIMEOUT_MS",
+    "OPENCODE_LLM_PROXY_KEEP_SESSIONS",
+    "OPENCODE_LLM_PROXY_MODEL_ALIASES",
+    "OPENCODE_LLM_PROXY_METRICS_ENABLED",
+    "OPENCODE_LLM_PROXY_REMOTE_MEDIA_ENABLED",
+    "OPENCODE_LLM_PROXY_REMOTE_MEDIA_ALLOWED_SCHEMES",
+    "OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_BYTES",
+    "OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_ITEMS",
+    "OPENCODE_LLM_PROXY_MAX_MEDIA_ITEMS",
+    "OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_REDIRECTS",
+    "OPENCODE_LLM_PROXY_REMOTE_MEDIA_TIMEOUT_MS",
+  ]
+  return names.filter((name) => env[name] !== undefined && env[name].trim() !== "")
+}
+
+function configSignatureFor(fileInfo, env = process.env) {
+  let passthroughPath = env.OPENCODE_LLM_PROXY_PASSTHROUGH_CONFIG?.trim()
+  if (!passthroughPath && !fileInfo.fileConfig?.passthroughDefined) passthroughPath = defaultPassthroughConfigPath(env)
+  let passthroughSignature = ""
+  if (passthroughPath) {
+    try {
+      const stat = statSync(passthroughPath)
+      passthroughSignature = `${passthroughPath}:${stat.mtimeMs}:${stat.size}:${stat.ino}`
+    } catch {
+      passthroughSignature = `${passthroughPath}:missing`
+    }
+  }
+  const fileSignature = fileInfo.exists
+    ? `${fileInfo.path}:${fileInfo.mtimeMs}:${fileInfo.size}:${fileInfo.ino ?? ""}`
+    : `${fileInfo.path}:missing`
+  return `${fileSignature}|${fileInfo.error ?? ""}|${passthroughSignature}`
 }
 
 function applyUpstreamAuth(headers, config) {
@@ -291,7 +752,382 @@ function text(message, status = 200, request, config) {
   })
 }
 
-function unauthorized(request) {
+function dashboardResponse(request, config) {
+  return new Response(DASHBOARD_HTML, {
+    status: 200,
+    headers: {
+      ...commonHeaders(request, config),
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    },
+  })
+}
+
+async function readResponsePreview(response, maxChars = 200000) {
+  if (!response.body) return { text: "", truncated: false }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ""
+  let truncated = false
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (truncated || !value) continue
+      text += decoder.decode(value, { stream: true })
+      if (text.length > maxChars) {
+        text = text.slice(0, maxChars)
+        truncated = true
+        await reader.cancel("Replay preview limit reached").catch(() => {})
+        break
+      }
+    }
+    if (!truncated) text += decoder.decode()
+  } finally {
+    reader.releaseLock()
+  }
+  return { text, truncated }
+}
+
+function createRequestLog(capacity = 200) {
+  const entries = []
+  let nextId = 1
+  return {
+    start(fields) {
+      const entry = { id: nextId++, ...fields }
+      entries.push(entry)
+      while (entries.length > capacity) entries.shift()
+      return entry
+    },
+    get(id) {
+      const entry = entries.find((candidate) => candidate.id === id)
+      return entry ? { ...entry } : null
+    },
+    list(limit) {
+      return entries.slice(-limit).reverse().map((entry) => {
+        const { body, responsePreview, ...summary } = entry
+        return {
+          ...summary,
+          hasBody: Boolean(body),
+          hasResponsePreview: Boolean(responsePreview),
+        }
+      })
+    },
+  }
+}
+
+function createClientSnippets(origin, authRequired, models) {
+  const openaiBase = `${origin}/v1`
+  const token = authRequired ? "<YOUR_PROXY_TOKEN>" : "unused"
+  const model = models[0]?.id ?? "github-copilot/claude-sonnet-4.6"
+  const authCurl = authRequired ? ` \\\n  -H "Authorization: Bearer ${token}"` : ""
+  const clients = [
+    {
+      id: "curl",
+      label: "cURL - OpenAI Chat Completions",
+      code: `curl ${openaiBase}/chat/completions \\
+  -H "Content-Type: application/json"${authCurl} \\
+  -d '{
+    "model": "${model}",
+    "messages": [{"role": "user", "content": "Hello!"}]
+  }'`,
+    },
+    {
+      id: "openai-js",
+      label: "OpenAI SDK (JS/TS)",
+      code: `import OpenAI from "openai"
+
+const client = new OpenAI({
+  baseURL: "${openaiBase}",
+  apiKey: "${token}",
+})
+
+const response = await client.chat.completions.create({
+  model: "${model}",
+  messages: [{ role: "user", content: "Hello!" }],
+})
+console.log(response.choices[0].message.content)`,
+    },
+    {
+      id: "openai-python",
+      label: "OpenAI SDK (Python)",
+      code: `from openai import OpenAI
+
+client = OpenAI(base_url="${openaiBase}", api_key="${token}")
+
+response = client.chat.completions.create(
+    model="${model}",
+    messages=[{"role": "user", "content": "Hello!"}],
+)
+print(response.choices[0].message.content)`,
+    },
+    {
+      id: "anthropic-python",
+      label: "Anthropic SDK (Python)",
+      code: `import anthropic
+
+client = anthropic.Anthropic(
+    base_url="${origin}",
+    api_key="${token}",
+)
+
+message = client.messages.create(
+    model="${model}",
+    max_tokens=1024,
+    messages=[{"role": "user", "content": "Hello!"}],
+)
+print(message.content[0].text)`,
+    },
+    {
+      id: "gemini-js",
+      label: "Google Generative AI SDK (JS/TS)",
+      code: `import { GoogleGenerativeAI } from "@google/generative-ai"
+
+const genAI = new GoogleGenerativeAI("${token}", {
+  baseUrl: "${origin}",
+})
+
+const model = genAI.getGenerativeModel({ model: "${model}" })
+const result = await model.generateContent("Hello!")
+console.log(result.response.text())`,
+    },
+    {
+      id: "claude-code-env",
+      label: "Claude Code environment",
+      code: `export ANTHROPIC_BASE_URL="${origin}"
+export ANTHROPIC_AUTH_TOKEN="${token}"`,
+    },
+  ]
+  return {
+    baseUrl: origin,
+    authRequired,
+    tokenPlaceholder: token,
+    clients,
+  }
+}
+
+const CAPTURE_BODY_LIMIT_BYTES = 128 * 1024
+const CAPTURE_RESPONSE_PREVIEW_CHARS = 8000
+const CAPTURE_STREAM_LIMIT_BYTES = 1024 * 1024
+const CAPTURE_TOOL_CALL_LIMIT = 32
+
+function requestFormatLabel(pathname) {
+  if (pathname === "/v1/chat/completions") return "OpenAI Chat"
+  if (pathname === "/v1/responses") return "OpenAI Responses"
+  if (pathname === "/v1/messages") return "Anthropic Messages"
+  if (pathname.includes("/v1beta/models/")) {
+    return pathname.includes(":streamGenerateContent") ? "Gemini (stream)" : "Gemini"
+  }
+  return null
+}
+
+function extractRequestToolNames(body, format) {
+  const names = []
+  const push = (name) => {
+    if (typeof name === "string" && name) names.push(name)
+  }
+  if (format === "OpenAI Chat" || format === "OpenAI Responses") {
+    for (const tool of Array.isArray(body.tools) ? body.tools : []) {
+      push(tool?.function?.name ?? tool?.name)
+    }
+    if (format === "OpenAI Chat" && Array.isArray(body.functions)) {
+      for (const fn of body.functions) push(fn?.name)
+    }
+  } else if (format === "Anthropic Messages") {
+    for (const tool of Array.isArray(body.tools) ? body.tools : []) push(tool?.name)
+  } else if (typeof format === "string" && format.startsWith("Gemini")) {
+    for (const toolset of Array.isArray(body.tools) ? body.tools : []) {
+      for (const declaration of Array.isArray(toolset?.functionDeclarations) ? toolset.functionDeclarations : []) {
+        push(declaration?.name)
+      }
+    }
+    for (const declaration of Array.isArray(body.functionDeclarations) ? body.functionDeclarations : []) {
+      push(declaration?.name)
+    }
+  }
+  return [...new Set(names)].slice(0, 100)
+}
+
+function captureRequestPayload(capture, pathname, body, rawText) {
+  const entry = capture?.entry
+  if (!entry) return
+  const format = requestFormatLabel(pathname)
+  if (format) entry.format = format
+  if (body && typeof body === "object" && !Array.isArray(body)) {
+    if (typeof body.model === "string") entry.model = body.model
+    if (body.stream === true || body.stream === "true") entry.stream = true
+    if (Array.isArray(body.messages)) entry.messageCount = body.messages.length
+    else if (Array.isArray(body.input)) entry.messageCount = typeof body.input === "string" ? 1 : body.input.length
+    else if (typeof body.input === "string") entry.messageCount = 1
+    else if (Array.isArray(body.contents)) entry.messageCount = body.contents.length
+    const toolNames = extractRequestToolNames(body, format)
+    if (toolNames.length > 0) entry.toolNames = toolNames
+  }
+  if (pathname.includes(":streamGenerateContent")) entry.stream = true
+  if (entry.stream === null || entry.stream === undefined) entry.stream = false
+  let text = null
+  if (typeof rawText === "string") text = rawText
+  else if (body !== undefined) {
+    try {
+      text = JSON.stringify(body)
+    } catch {
+      text = null
+    }
+  }
+  if (text !== null) {
+    const size = Buffer.byteLength(text, "utf8")
+    entry.bodyBytes = size
+    if (size <= CAPTURE_BODY_LIMIT_BYTES) {
+      entry.body = text
+    } else {
+      entry.body = null
+      entry.bodyTruncated = true
+    }
+  }
+}
+
+function normalizeCapturedToolCall(name, args) {
+  let value = args
+  if (typeof args === "string") {
+    try {
+      value = JSON.parse(args)
+    } catch {
+      value = args
+    }
+  }
+  if (value && typeof value === "object") {
+    try {
+      const json = JSON.stringify(value)
+      if (json.length > 4000) value = `${json.slice(0, 4000)}...`
+    } catch {
+      value = String(value)
+    }
+  } else if (typeof value === "string" && value.length > 4000) {
+    value = `${value.slice(0, 4000)}...`
+  }
+  return { name: String(name ?? ""), arguments: value ?? null }
+}
+
+function limitCapturedToolCalls(calls) {
+  const seen = new Set()
+  const result = []
+  for (const call of calls) {
+    if (!call?.name) continue
+    const key = `${call.name}:${JSON.stringify(call.arguments)}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(call)
+    if (result.length >= CAPTURE_TOOL_CALL_LIMIT) break
+  }
+  return result
+}
+
+function extractToolCallsFromObject(data) {
+  if (!data || typeof data !== "object") return []
+  const calls = []
+  const push = (name, args) => {
+    if (typeof name === "string" && name) calls.push(normalizeCapturedToolCall(name, args))
+  }
+  if (Array.isArray(data.choices)) {
+    for (const choice of data.choices) {
+      for (const call of Array.isArray(choice?.message?.tool_calls) ? choice.message.tool_calls : []) {
+        push(call?.function?.name ?? call?.name, call?.function?.arguments ?? call?.arguments)
+      }
+    }
+  }
+  if (Array.isArray(data.output)) {
+    for (const item of data.output) {
+      if (item?.type === "function_call") push(item.name, item.arguments)
+    }
+  }
+  if (Array.isArray(data.content)) {
+    for (const block of data.content) {
+      if (block?.type === "tool_use") push(block.name, block.input)
+    }
+  }
+  if (Array.isArray(data.candidates)) {
+    for (const candidate of data.candidates) {
+      for (const part of Array.isArray(candidate?.content?.parts) ? candidate.content.parts : []) {
+        if (part?.functionCall?.name) push(part.functionCall.name, part.functionCall.args)
+      }
+    }
+  }
+  return limitCapturedToolCalls(calls)
+}
+
+export function extractToolCallsFromText(text) {
+  if (typeof text !== "string" || !text.trim()) return []
+  try {
+    return extractToolCallsFromObject(JSON.parse(text))
+  } catch {
+    // Streaming formats (SSE and Gemini NDJSON) are parsed line by line below.
+  }
+  const calls = []
+  const openai = new Map()
+  const anthropic = new Map()
+  const push = (name, args) => {
+    if (typeof name === "string" && name) calls.push(normalizeCapturedToolCall(name, args))
+  }
+  for (const rawLine of text.split("\n")) {
+    let line = rawLine.trim()
+    if (!line || line.startsWith("event:")) continue
+    if (line.startsWith("data:")) line = line.slice(5).trim()
+    if (!line || line === "[DONE]") continue
+    let event
+    try {
+      event = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (event.type === "content_block_start" && event.content_block?.type === "tool_use") {
+      anthropic.set(event.index, { name: event.content_block.name, args: event.content_block.input })
+    } else if (event.type === "content_block_delta" && event.delta?.type === "input_json_delta") {
+      const current = anthropic.get(event.index)
+      if (current) {
+        if (typeof current.args !== "string") current.args = ""
+        current.args += event.delta.partial_json ?? ""
+      }
+    } else if (event.type === "content_block_stop") {
+      const current = anthropic.get(event.index)
+      if (current) {
+        push(current.name, current.args)
+        anthropic.delete(event.index)
+      }
+    } else if (event.type === "response.output_item.done" && event.item?.type === "function_call") {
+      push(event.item.name, event.item.arguments)
+    } else if (event.type === "response.completed" && Array.isArray(event.response?.output)) {
+      for (const item of event.response.output) {
+        if (item?.type === "function_call") push(item.name, item.arguments)
+      }
+    } else if (Array.isArray(event.choices)) {
+      const delta = event.choices[0]?.delta
+      if (Array.isArray(delta?.tool_calls)) {
+        for (let index = 0; index < delta.tool_calls.length; index++) {
+          const part = delta.tool_calls[index]
+          if (!part) continue
+          const key = part.index ?? index
+          const current = openai.get(key) ?? { name: "", args: "" }
+          if (part.function?.name) current.name = part.function.name
+          if (typeof part.function?.arguments === "string") current.args += part.function.arguments
+          else if (part.function?.arguments && typeof part.function.arguments === "object") current.args = JSON.stringify(part.function.arguments)
+          openai.set(key, current)
+        }
+      }
+    } else if (Array.isArray(event.candidates)) {
+      for (const candidate of event.candidates) {
+        for (const part of Array.isArray(candidate?.content?.parts) ? candidate.content.parts : []) {
+          if (part?.functionCall?.name) push(part.functionCall.name, part.functionCall.args)
+        }
+      }
+    }
+  }
+  for (const current of openai.values()) {
+    if (current.name) push(current.name, current.args)
+  }
+  return limitCapturedToolCalls(calls)
+}
+
+function unauthorized(request, config) {
   return json(
     {
       error: {
@@ -302,6 +1138,7 @@ function unauthorized(request) {
     401,
     { "www-authenticate": 'Bearer realm="OpenCode LLM Proxy"' },
     request,
+    config,
   )
 }
 
@@ -786,14 +1623,14 @@ function deleteTimeoutMs() {
   return integerEnv("OPENCODE_LLM_PROXY_DELETE_TIMEOUT_MS", 5000, { min: 100, max: 60000 })
 }
 
-async function deleteSession(client, sessionID, keepSessions, signal) {
+async function deleteSession(client, sessionID, keepSessions, signal, timeoutMs) {
   if (keepSessions || !sessionID || typeof client.session.delete !== "function") return
   const attempt = client.session.delete({ path: { id: sessionID }, signal })
   try {
     await Promise.race([
       attempt,
       new Promise((_, reject) => {
-        const timer = setTimeout(() => reject(new Error("session delete timed out")), deleteTimeoutMs())
+        const timer = setTimeout(() => reject(new Error("session delete timed out")), timeoutMs ?? deleteTimeoutMs())
         timer.unref?.()
         signal?.addEventListener("abort", () => {
           clearTimeout(timer)
@@ -962,7 +1799,7 @@ async function executePrompt(client, _request, model, messages, system, callerTo
     // Deleting an aborted/errored session here races the server's final persist
     // of the aborted turn (FOREIGN KEY constraint failures under bulk cancels).
     // Leak it instead; sweepStaleProxySessions reaps it once long idle.
-    if (settled) await deleteSession(client, sessionID, options.keepSessions, options.signal)
+    if (settled) await deleteSession(client, sessionID, options.keepSessions, options.signal, options.deleteTimeoutMs)
   }
 }
 
@@ -1761,7 +2598,7 @@ async function runAgentTurn(client, model, messages, system, callerTools, onChun
   // Safe teardown: only delete when the turn completed without a server-side
   // error (errorMessage with partial tool calls still lands here — the turn did
   // not settle cleanly, so leak it for the sweep instead).
-  if (!errorMessage) await deleteSession(client, sessionID, options.keepSessions, options.signal)
+  if (!errorMessage) await deleteSession(client, sessionID, options.keepSessions, options.signal, options.deleteTimeoutMs)
   return result
 }
 
@@ -2254,10 +3091,201 @@ function geminiModelFromPath(pathname) {
 const PASSTHROUGH_PATHS = new Set(["/v1/chat/completions", "/v1/responses", "/v1/messages"])
 const UPSTREAM_MODELS_TTL_MS = 60_000
 
-export function createProxyFetchHandler(client) {
-  const config = loadConfig()
-  const passthrough = loadPassthroughConfig()
+export function createProxyFetchHandler(client, runtime = {}) {
+  const configEnv = snapshotConfigEnv()
+  const config = loadConfig(configEnv)
+  const initialFileInfo = inspectUnifiedConfigFile(configEnv)
+  let configState = {
+    path: initialFileInfo.path,
+    exists: initialFileInfo.exists,
+    error: initialFileInfo.error,
+    lastReloadAt: new Date().toISOString(),
+  }
+  let configSignature = configSignatureFor(initialFileInfo, configEnv)
+  let passthroughInfo = inspectPassthroughConfig(configEnv)
+  let passthrough = passthroughInfo.config
+  const requestLog = createRequestLog()
+  const startedAt = runtime.startedAt ?? Date.now()
   let upstreamModelsCache = null
+
+  function refreshConfig(force = false) {
+    const fileInfo = inspectUnifiedConfigFile(configEnv)
+    const signature = configSignatureFor(fileInfo, configEnv)
+    if (!force && signature === configSignature) return false
+    configSignature = signature
+    if (fileInfo.error) {
+      configState = {
+        ...configState,
+        path: fileInfo.path,
+        exists: fileInfo.exists,
+        error: fileInfo.error,
+        lastErrorAt: new Date().toISOString(),
+      }
+      return false
+    }
+    try {
+      const next = loadConfig(configEnv)
+      Object.assign(config, next)
+      const nextPassthroughInfo = inspectPassthroughConfig(configEnv)
+      const passthroughChanged = JSON.stringify(nextPassthroughInfo.config ?? null) !== JSON.stringify(passthrough ?? null)
+        || nextPassthroughInfo.error !== passthroughInfo.error
+        || nextPassthroughInfo.path !== passthroughInfo.path
+      passthroughInfo = nextPassthroughInfo
+      passthrough = nextPassthroughInfo.config
+      if (passthroughChanged) upstreamModelsCache = null
+      configState = {
+        path: fileInfo.path,
+        exists: fileInfo.exists,
+        error: null,
+        lastReloadAt: new Date().toISOString(),
+      }
+      return true
+    } catch (error) {
+      configState = {
+        ...configState,
+        path: fileInfo.path,
+        exists: fileInfo.exists,
+        error: error instanceof Error ? error.message : String(error),
+        lastErrorAt: new Date().toISOString(),
+      }
+      return false
+    }
+  }
+
+  function describeConfigForApi() {
+    const passthroughDescription = describePassthrough(passthroughInfo)
+    const editableBaseUrl = editableUpstreamUrl(passthrough?.baseUrl)
+    return {
+      path: configState.path,
+      exists: configState.exists,
+      error: configState.error,
+      lastReloadAt: configState.lastReloadAt,
+      envOverrides: configEnvOverrides(configEnv),
+      runtimeServer: {
+        host: runtime.hostname ?? null,
+        port: runtime.port ?? null,
+      },
+      config: {
+        server: { host: config.server.host, port: config.server.port },
+        auth: { required: config.tokens.length > 0, tokenCount: config.tokens.length },
+        limits: {
+          requestTimeoutMs: config.requestTimeoutMs,
+          idleTimeoutSeconds: config.idleTimeoutSeconds ?? null,
+          maxRequestBytes: config.maxRequestBytes,
+          maxConcurrentRequests: config.maxConcurrentRequests,
+          maxQueuedRequests: config.maxQueuedRequests,
+          bridgeAcquireTimeoutMs: config.bridgeAcquireTimeoutMs,
+          bridgeMaxQueue: config.bridgeMaxQueue,
+          deleteTimeoutMs: config.deleteTimeoutMs,
+          keepSessions: config.keepSessions,
+        },
+        cors: {
+          origins: config.corsOrigins,
+          allowPrivateNetwork: config.allowPrivateNetwork,
+        },
+        aliases: config.aliases,
+        metrics: { enabled: config.metricsEnabled },
+        remoteMedia: {
+          enabled: config.remoteMedia.enabled,
+          allowedSchemes: config.remoteMedia.allowedSchemes,
+          maxBytes: config.remoteMedia.maxBytes,
+          maxItems: config.remoteMedia.maxItems,
+          maxTotalItems: config.remoteMedia.maxTotalItems,
+          maxRedirects: config.remoteMedia.maxRedirects,
+          timeoutMs: config.remoteMedia.timeoutMs,
+        },
+      },
+      passthrough: {
+        ...passthroughDescription,
+        baseUrl: editableBaseUrl.value,
+        redactedBaseUrl: passthroughDescription.baseUrl,
+        baseUrlRedacted: editableBaseUrl.redacted,
+      },
+    }
+  }
+
+  function applyPassthroughSubmission(merged, submission) {
+    if (submission.baseUrl !== undefined) {
+      const submitted = typeof submission.baseUrl === "string" ? submission.baseUrl.trim() : submission.baseUrl
+      const submittedRedacted = typeof submitted === "string" && submitted === redactUpstreamUrl(merged.baseUrl)
+      if (!(upstreamUrlHasHiddenParts(merged.baseUrl) && submittedRedacted)) merged.baseUrl = submitted
+    }
+    if (submission.prefix !== undefined) merged.prefix = submission.prefix
+    if (submission.unprefixed !== undefined) merged.unprefixed = submission.unprefixed
+    if (submission.authHeader !== undefined) merged.authHeader = submission.authHeader
+    if (typeof submission.apiKey === "string" && submission.apiKey.trim() !== "") merged.apiKey = submission.apiKey
+    else if (submission.clearApiKey === true) delete merged.apiKey
+    else if (!merged.apiKey && passthrough?.apiKey) merged.apiKey = passthrough.apiKey
+  }
+
+  async function saveConfigUpdate(body) {
+    if (!isPlainObject(body)) throw new ProxyError("Request body must be a JSON object.", 400, "invalid_request")
+    const submitted = body.config
+    if (!isPlainObject(submitted)) throw new ProxyError("'config' object is required.", 400, "invalid_request")
+    if (Object.hasOwn(submitted, "tokens")) {
+      throw new ProxyError("tokens are not editable from the dashboard; edit the config file or use OPENCODE_LLM_PROXY_TOKEN(S).", 400, "invalid_request")
+    }
+    const configPath = unifiedConfigPath(configEnv)
+    const nextDoc = readRawJsonObject(configPath)
+    for (const section of ["server", "limits", "cors", "aliases", "metrics", "remoteMedia"]) {
+      if (Object.hasOwn(submitted, section)) nextDoc[section] = submitted[section]
+    }
+
+    let legacyPassthroughPath = null
+    let legacyPassthroughDoc
+    if (Object.hasOwn(body, "passthrough")) {
+      const submission = body.passthrough
+      const useLegacyFile = passthroughInfo.source === "env" || (passthroughInfo.source === "file" && passthroughInfo.exists)
+      if (useLegacyFile) {
+        legacyPassthroughPath = passthroughInfo.path
+        if (submission === null) {
+          legacyPassthroughDoc = null
+        } else {
+          if (!isPlainObject(submission)) throw new ProxyError("'passthrough' must be an object or null.", 400, "invalid_request")
+          const merged = { ...readRawJsonObject(passthroughInfo.path, "Passthrough config file") }
+          applyPassthroughSubmission(merged, submission)
+          const parsed = parsePassthroughObject(merged)
+          if (parsed.error) throw new ProxyError(`passthrough: ${parsed.error}`, 400, "invalid_config")
+          legacyPassthroughDoc = merged
+        }
+      } else if (submission === null) {
+        nextDoc.passthrough = null
+      } else {
+        if (!isPlainObject(submission)) throw new ProxyError("'passthrough' must be an object or null.", 400, "invalid_request")
+        const merged = { ...(isPlainObject(nextDoc.passthrough) ? nextDoc.passthrough : {}) }
+        applyPassthroughSubmission(merged, submission)
+        const parsed = parsePassthroughObject(merged)
+        if (parsed.error) throw new ProxyError(`passthrough: ${parsed.error}`, 400, "invalid_config")
+        nextDoc.passthrough = merged
+      }
+    }
+
+    try {
+      normalizeConfigFile(nextDoc)
+    } catch (error) {
+      throw new ProxyError(error instanceof Error ? error.message : String(error), 400, "invalid_config")
+    }
+    try {
+      writePrivateJsonFile(configPath, nextDoc)
+      if (legacyPassthroughPath) {
+        if (legacyPassthroughDoc === null) {
+          try {
+            unlinkSync(legacyPassthroughPath)
+          } catch (error) {
+            if (error?.code !== "ENOENT") throw error
+          }
+        } else {
+          writePrivateJsonFile(legacyPassthroughPath, legacyPassthroughDoc)
+        }
+      }
+    } catch (error) {
+      throw new ProxyError(`Failed to write config: ${error instanceof Error ? error.message : String(error)}`, 500, "config_write_failed")
+    }
+    unifiedConfigCache = null
+    configSignature = ""
+    refreshConfig(true)
+    return describeConfigForApi()
+  }
 
   // Accept both prefixed model ids and the upstream's own ids, so a client
   // that omits the prefix still gets a transparent passthrough instead of the
@@ -2320,7 +3348,7 @@ export function createProxyFetchHandler(client) {
     return new Response(upstream.body, { status: upstream.status, headers: responseHeaders })
   }
 
-  const handleRequest = async (request) => {
+  const handleRequest = async (request, capture = {}) => {
     const url = new URL(request.url)
     const origin = request.headers.get("origin")
 
@@ -2340,8 +3368,15 @@ export function createProxyFetchHandler(client) {
       return text("Origin not allowed", 403, request, config)
     }
 
+    // The dashboard shell is static and contains no config or secrets. It is
+    // served without a bearer token so a browser can load it and prompt for
+    // the token; every /api/* call it makes is authenticated normally.
+    if (request.method === "GET" && (url.pathname === "/ui" || url.pathname === "/ui/")) {
+      return dashboardResponse(request, config)
+    }
+
     if (!isAuthorized(request, config)) {
-      return unauthorized(request)
+      return unauthorized(request, config)
     }
 
     if (passthrough && request.method === "POST" && PASSTHROUGH_PATHS.has(url.pathname)) {
@@ -2362,6 +3397,7 @@ export function createProxyFetchHandler(client) {
         // keeps its native error shape (for example Anthropic's `type: error`).
         parsedBody = undefined
       }
+      captureRequestPayload(capture, url.pathname, parsedBody, rawBody)
 
       if (typeof parsedBody?.model === "string") {
         if (passthrough.prefix && parsedBody.model.startsWith(passthrough.prefix)) {
@@ -2393,7 +3429,7 @@ export function createProxyFetchHandler(client) {
     const context = createRequestSignal(request, config.requestTimeoutMs)
     let releaseSlot = () => {}
     let deferredCleanup = false
-    if (request.method === "POST") {
+    if (request.method === "POST" && !url.pathname.startsWith("/api/")) {
       try {
         releaseSlot = await acquireRequestSlot(config, context.signal)
       } catch (error) {
@@ -2409,6 +3445,7 @@ export function createProxyFetchHandler(client) {
       bridgeAcquireTimeoutMs: config.bridgeAcquireTimeoutMs,
       bridgeMaxQueue: config.bridgeMaxQueue,
       keepSessions: config.keepSessions,
+      deleteTimeoutMs: config.deleteTimeoutMs,
     }
     const streamCleanup = once(() => {
       releaseSlot()
@@ -2421,6 +3458,359 @@ export function createProxyFetchHandler(client) {
     })
 
     try {
+
+    if (request.method === "GET" && url.pathname === "/api/overview") {
+      const host = runtime.hostname ?? url.hostname
+      const port = runtime.port ?? (url.port ? Number(url.port) : undefined)
+      return json({
+        name: "opencode-llm-proxy",
+        version: PROXY_VERSION,
+        startedAt: new Date(startedAt).toISOString(),
+        uptimeMs: Math.max(0, Date.now() - startedAt),
+        runtime: process.versions.bun ? `Bun ${process.versions.bun}` : `Node ${process.version}`,
+        v2: Boolean(client.v2),
+        server: { host, port },
+        loopback: isLoopbackHost(host),
+        auth: { required: config.tokens.length > 0, tokenCount: config.tokens.length },
+        aliases: config.aliases,
+        limits: {
+          maxRequestBytes: config.maxRequestBytes,
+          maxConcurrentRequests: config.maxConcurrentRequests,
+          maxQueuedRequests: config.maxQueuedRequests,
+          requestTimeoutMs: config.requestTimeoutMs,
+          keepSessions: config.keepSessions,
+        },
+        metrics: { enabled: config.metricsEnabled },
+        remoteMedia: {
+          enabled: config.remoteMedia.enabled,
+          allowedSchemes: config.remoteMedia.allowedSchemes,
+          maxBytes: config.remoteMedia.maxBytes,
+          maxItems: config.remoteMedia.maxItems,
+        },
+        passthrough: describePassthrough(passthroughInfo),
+        configFile: {
+          path: configState.path,
+          exists: configState.exists,
+          error: configState.error,
+          lastReloadAt: configState.lastReloadAt,
+        },
+      }, 200, {}, request)
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/models") {
+      try {
+        const models = await listModels(client)
+        return json({ models, aliases: config.aliases }, 200, {}, request)
+      } catch (error) {
+        await safeLog(client, "error", "Failed to list models for dashboard", {
+          error: error instanceof Error ? error.message : String(error),
+        })
+        return internalError("Failed to load models from OpenCode.", 500, request)
+      }
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/requests") {
+      const requestedLimit = Number.parseInt(url.searchParams.get("limit") ?? "50", 10)
+      const limit = Number.isFinite(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 200) : 50
+      return json({ requests: requestLog.list(limit) }, 200, {}, request)
+    }
+
+    const requestDetailMatch = request.method === "GET" ? url.pathname.match(/^\/api\/requests\/(\d+)$/) : null
+    if (requestDetailMatch) {
+      const entry = requestLog.get(Number(requestDetailMatch[1]))
+      if (!entry) {
+        return json({
+          error: { message: "Request not found", type: "invalid_request_error" },
+        }, 404, {}, request)
+      }
+      return json({ request: entry }, 200, {}, request)
+    }
+
+    const replayMatch = request.method === "POST" ? url.pathname.match(/^\/api\/requests\/(\d+)\/replay$/) : null
+    if (replayMatch) {
+      const entry = requestLog.get(Number(replayMatch[1]))
+      if (!entry) {
+        return json({
+          error: { message: "Request not found", type: "invalid_request_error" },
+        }, 404, {}, request)
+      }
+      const bodyless = entry.method === "GET" || entry.method === "HEAD"
+      if (!entry.body && !bodyless) {
+        return badRequest(
+          entry.bodyTruncated
+            ? "The captured request body was too large to store and cannot be replayed."
+            : "This request has no captured body to replay.",
+          400,
+          request,
+          "replay_unavailable",
+        )
+      }
+      let override = null
+      try {
+        const overrideText = await readTextBody(request, config.maxRequestBytes, context.signal)
+        if (overrideText.trim()) override = JSON.parse(overrideText)
+      } catch {
+        return badRequest("Replay options must be valid JSON.", 400, request)
+      }
+      let replayBody = entry.body ?? undefined
+      if (override && typeof override === "object" && typeof override.model === "string" && override.model.trim()) {
+        let parsed
+        try {
+          parsed = JSON.parse(entry.body)
+        } catch {
+          parsed = null
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return badRequest("The captured request body is not a JSON object and cannot override the model.", 400, request)
+        }
+        parsed.model = override.model.trim()
+        replayBody = JSON.stringify(parsed)
+      }
+      const replayHeaders = new Headers()
+      if (replayBody !== undefined) replayHeaders.set("content-type", "application/json")
+      if (entry.providerOverride) replayHeaders.set("x-opencode-provider", entry.providerOverride)
+      if (entry.variant) replayHeaders.set("x-opencode-variant", entry.variant)
+      if (config.tokens.length > 0) replayHeaders.set("authorization", `Bearer ${config.tokens[0]}`)
+      const replayRequest = new Request(`${url.origin}${entry.path}${entry.search ?? ""}`, {
+        method: entry.method,
+        headers: replayHeaders,
+        body: replayBody,
+        signal: context.signal,
+      })
+      const replayStarted = Date.now()
+      const replayEntry = requestLog.start({
+        time: new Date(replayStarted).toISOString(),
+        method: entry.method,
+        path: entry.path,
+        search: entry.search ?? "",
+        status: null,
+        durationMs: null,
+        streaming: false,
+        passthrough: false,
+        requestId: null,
+        model: entry.model ?? null,
+        format: entry.format ?? requestFormatLabel(entry.path),
+        stream: entry.stream ?? null,
+        messageCount: null,
+        toolNames: [],
+        providerOverride: entry.providerOverride ?? null,
+        variant: entry.variant ?? null,
+        body: null,
+        bodyTruncated: false,
+        bodyBytes: 0,
+        toolCalls: [],
+        responsePreview: null,
+        responseBytes: 0,
+        responseTruncated: false,
+        replayedFrom: entry.id,
+      })
+      try {
+        const replayResponse = await handleRequest(replayRequest, { entry: replayEntry })
+        const contentType = replayResponse.headers.get("content-type")
+        const { text: responseText, truncated } = await readResponsePreview(replayResponse)
+        replayEntry.status = replayResponse.status
+        replayEntry.durationMs = Date.now() - replayStarted
+        replayEntry.passthrough = replayResponse.headers.get("x-opencode-passthrough") === "true"
+        replayEntry.requestId = replayResponse.headers.get("x-request-id") ?? null
+        replayEntry.streaming = Boolean(contentType?.includes("text/event-stream") || contentType?.includes("application/x-ndjson"))
+        replayEntry.responseBytes = Buffer.byteLength(responseText, "utf8")
+        replayEntry.responsePreview = responseText.slice(0, CAPTURE_RESPONSE_PREVIEW_CHARS)
+        replayEntry.responseTruncated = truncated
+        replayEntry.toolCalls = extractToolCallsFromText(responseText)
+        return json({
+          ok: replayResponse.ok,
+          status: replayResponse.status,
+          contentType,
+          durationMs: replayEntry.durationMs,
+          truncated,
+          replayRequestId: replayEntry.id,
+          body: responseText,
+        }, 200, {}, request)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        replayEntry.status = 500
+        replayEntry.durationMs = Date.now() - replayStarted
+        replayEntry.responsePreview = message.slice(0, CAPTURE_RESPONSE_PREVIEW_CHARS)
+        return json({
+          ok: false,
+          error: message,
+          replayRequestId: replayEntry.id,
+        }, 500, {}, request)
+      }
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/config") {
+      return json(describeConfigForApi(), 200, {}, request)
+    }
+
+    if ((request.method === "PUT" || request.method === "POST") && url.pathname === "/api/config") {
+      let body
+      try {
+        body = await readJsonBody(request, config.maxRequestBytes, context.signal)
+      } catch (error) {
+        return badRequest(error.message, error.status ?? 400, request)
+      }
+      try {
+        const updated = await saveConfigUpdate(body)
+        return json(updated, 200, {}, request)
+      } catch (error) {
+        const status = error instanceof ProxyError ? error.status : 500
+        return json({
+          error: {
+            message: error instanceof Error ? error.message : String(error),
+            type: "invalid_config",
+          },
+        }, status, {}, request)
+      }
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/doctor") {
+      const host = runtime.hostname ?? url.hostname
+      const port = runtime.port ?? (url.port ? Number(url.port) : undefined)
+      const loopback = isLoopbackHost(host)
+      const tokenConfigured = config.tokens.length > 0
+      const checks = []
+      if (configState.error) {
+        checks.push({
+          id: "config",
+          label: "Config file",
+          status: "warn",
+          message: `Config file error (last good config is still active): ${configState.error}`,
+          hint: configState.path,
+        })
+      } else if (configState.exists) {
+        checks.push({
+          id: "config",
+          label: "Config file",
+          status: "ok",
+          message: `Loaded from ${configState.path}`,
+          hint: configState.lastReloadAt ? `Last reload: ${configState.lastReloadAt}` : undefined,
+        })
+      } else {
+        checks.push({
+          id: "config",
+          label: "Config file",
+          status: "ok",
+          message: "No config file yet (using environment/defaults)",
+          hint: configState.path,
+        })
+      }
+      checks.push({
+        id: "server",
+        label: "Server binding",
+        status: "ok",
+        message: `Listening on ${host}:${port} (${loopback ? "loopback only" : "reachable from the network"})`,
+      })
+      checks.push({
+        id: "auth",
+        label: "Authentication",
+        status: loopback || tokenConfigured ? "ok" : "error",
+        message: tokenConfigured
+          ? `${config.tokens.length} bearer token(s) configured`
+          : loopback
+            ? "No bearer token configured; loopback-only binding is allowed"
+            : "Network exposure requires a bearer token",
+      })
+      try {
+        const models = await listModels(client)
+        checks.push({
+          id: "models",
+          label: "Models",
+          status: models.length > 0 ? "ok" : "warn",
+          message: models.length > 0 ? `${models.length} model(s) available` : "OpenCode returned no models",
+        })
+      } catch (error) {
+        checks.push({
+          id: "models",
+          label: "Models",
+          status: "error",
+          message: `Failed to load models: ${error instanceof Error ? error.message : String(error)}`,
+        })
+      }
+      const aliasIssues = validateModelAliases(config.aliases)
+      const aliasCount = Object.keys(config.aliases ?? {}).length
+      checks.push({
+        id: "aliases",
+        label: "Model aliases",
+        status: aliasIssues.length > 0 ? "warn" : "ok",
+        message: aliasIssues.length > 0
+          ? aliasIssues.join("; ")
+          : aliasCount > 0 ? `${aliasCount} alias(es) configured` : "No model aliases configured",
+      })
+      if (passthroughInfo.exists && passthroughInfo.error) {
+        checks.push({
+          id: "passthrough",
+          label: "Direct upstream passthrough",
+          status: "warn",
+          message: `Passthrough disabled: ${passthroughInfo.error}`,
+          hint: passthroughInfo.path,
+        })
+      } else if (passthroughInfo.config) {
+        const pt = describePassthrough(passthroughInfo)
+        checks.push({
+          id: "passthrough",
+          label: "Direct upstream passthrough",
+          status: "ok",
+          message: `Enabled${pt.prefix ? ` for prefix "${pt.prefix}"` : ""} -> ${pt.baseUrl ?? "(configured upstream)"}`,
+          hint: pt.path,
+        })
+      } else {
+        checks.push({
+          id: "passthrough",
+          label: "Direct upstream passthrough",
+          status: "ok",
+          message: "Not configured (optional)",
+          hint: passthroughInfo.path,
+        })
+      }
+      checks.push({
+        id: "remote-media",
+        label: "Remote media fetching",
+        status: config.remoteMedia.enabled ? "warn" : "ok",
+        message: config.remoteMedia.enabled
+          ? `Enabled (schemes: ${config.remoteMedia.allowedSchemes.join(", ") || "none"})`
+          : "Disabled",
+      })
+      checks.push({
+        id: "metrics",
+        label: "Prometheus metrics",
+        status: "ok",
+        message: config.metricsEnabled ? "Enabled at GET /metrics" : "Disabled (OPENCODE_LLM_PROXY_METRICS_ENABLED=false)",
+      })
+      checks.push({
+        id: "sessions",
+        label: "Temporary sessions",
+        status: config.keepSessions ? "warn" : "ok",
+        message: config.keepSessions
+          ? "Sessions are kept after each request (OPENCODE_LLM_PROXY_KEEP_SESSIONS=true)"
+          : "Deleted after each request",
+      })
+      return json({
+        generatedAt: new Date().toISOString(),
+        version: PROXY_VERSION,
+        ok: checks.every((check) => check.status !== "error"),
+        checks,
+      }, 200, {}, request)
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/clients") {
+      let models = []
+      try {
+        models = await listModels(client)
+      } catch {
+        // Snippets still work with the example model when the catalog cannot be loaded.
+      }
+      return json(createClientSnippets(url.origin, config.tokens.length > 0, models), 200, {}, request)
+    }
+
+    if (url.pathname.startsWith("/api/")) {
+      return json({
+        error: {
+          message: "Not found",
+          type: "invalid_request_error",
+        },
+      }, 404, {}, request)
+    }
 
     if (request.method === "GET" && url.pathname === "/health") {
       return json({ healthy: true, service: "opencode-openai-proxy" }, 200, {}, request)
@@ -2455,6 +3845,7 @@ export function createProxyFetchHandler(client) {
       } catch (error) {
         return badRequest(error.message, error.status ?? 400, request)
       }
+      captureRequestPayload(capture, url.pathname, body)
 
       if (!body.model) {
         return badRequest("The 'model' field is required.", 400, request)
@@ -2634,6 +4025,7 @@ export function createProxyFetchHandler(client) {
       } catch (error) {
         return badRequest(error.message, error.status ?? 400, request)
       }
+      captureRequestPayload(capture, url.pathname, body)
 
       if (!body.model) {
         return badRequest("The 'model' field is required.", 400, request)
@@ -2956,6 +4348,7 @@ export function createProxyFetchHandler(client) {
       } catch (error) {
         return anthropicBadRequest(error.message, error.status ?? 400, request)
       }
+      captureRequestPayload(capture, url.pathname, body)
 
       if (!body.model) {
         return anthropicBadRequest("The 'model' field is required.", 400, request)
@@ -3156,6 +4549,8 @@ export function createProxyFetchHandler(client) {
       } catch (error) {
         return badRequest(error.message, error.status ?? 400, request)
       }
+      captureRequestPayload(capture, url.pathname, body)
+      if (capture?.entry) capture.entry.model = geminiModelName
 
       if (!Array.isArray(body.contents) || body.contents.length === 0) {
         return badRequest("The 'contents' field must contain at least one item.", 400, request)
@@ -3275,18 +4670,76 @@ export function createProxyFetchHandler(client) {
   }
 
   return async (request) => {
+    refreshConfig()
     const started = Date.now()
-    const response = await handleRequest(request)
+    const url = new URL(request.url)
+    const loggable = request.method !== "OPTIONS"
+      && !url.pathname.startsWith("/api/")
+      && url.pathname !== "/ui"
+      && url.pathname !== "/ui/"
+      && url.pathname !== "/favicon.ico"
+    const logEntry = loggable
+      ? requestLog.start({
+          time: new Date(started).toISOString(),
+          method: request.method,
+          path: url.pathname,
+          search: url.search,
+          status: null,
+          durationMs: null,
+          streaming: false,
+          passthrough: false,
+          requestId: null,
+          model: null,
+          format: requestFormatLabel(url.pathname),
+          stream: null,
+          messageCount: null,
+          toolNames: [],
+          providerOverride: request.headers.get("x-opencode-provider") ?? null,
+          variant: request.headers.get("x-opencode-variant") ?? null,
+          body: null,
+          bodyTruncated: false,
+          bodyBytes: 0,
+          toolCalls: [],
+          responsePreview: null,
+          responseBytes: 0,
+          responseTruncated: false,
+        })
+      : null
+    const response = await handleRequest(request, logEntry ? { entry: logEntry } : {})
     const details = {
       method: request.method,
-      pathname: new URL(request.url).pathname,
+      pathname: url.pathname,
       status: response.status,
+    }
+    if (logEntry) {
+      logEntry.status = response.status
+      logEntry.passthrough = response.headers.get("x-opencode-passthrough") === "true"
+      logEntry.requestId = response.headers.get("x-request-id") ?? null
     }
     const contentType = response.headers.get("content-type") ?? ""
     const streaming = contentType.includes("text/event-stream") || contentType.includes("application/x-ndjson")
     if (streaming && response.body) {
+      if (logEntry) logEntry.streaming = true
       const reader = response.body.getReader()
-      const finish = once(() => getMetrics().recordHttpCompletion({ ...details, durationMs: Date.now() - started }))
+      const decoder = new TextDecoder()
+      let capturedText = ""
+      let capturedBytes = 0
+      let totalBytes = 0
+      let captureTruncated = false
+      const finish = once(() => {
+        const durationMs = Date.now() - started
+        getMetrics().recordHttpCompletion({ ...details, durationMs })
+        if (logEntry) {
+          logEntry.durationMs = durationMs
+          logEntry.responseBytes = totalBytes
+          logEntry.responseTruncated = captureTruncated
+          const text = capturedText + decoder.decode()
+          if (text) {
+            logEntry.responsePreview = text.slice(0, CAPTURE_RESPONSE_PREVIEW_CHARS)
+            logEntry.toolCalls = extractToolCallsFromText(text)
+          }
+        }
+      })
       const body = new ReadableStream({
         async pull(controller) {
           try {
@@ -3295,6 +4748,18 @@ export function createProxyFetchHandler(client) {
               controller.close()
               finish()
             } else {
+              if (logEntry && value) {
+                totalBytes += value.byteLength
+                if (!captureTruncated && capturedBytes < CAPTURE_STREAM_LIMIT_BYTES) {
+                  const remaining = CAPTURE_STREAM_LIMIT_BYTES - capturedBytes
+                  const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value
+                  capturedText += decoder.decode(slice, { stream: true })
+                  capturedBytes += slice.byteLength
+                  if (value.byteLength > remaining) captureTruncated = true
+                } else if (value.byteLength > 0) {
+                  captureTruncated = true
+                }
+              }
               controller.enqueue(value)
             }
           } catch (error) {
@@ -3312,7 +4777,23 @@ export function createProxyFetchHandler(client) {
       })
       return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
     }
-    getMetrics().recordHttpCompletion({ ...details, durationMs: Date.now() - started })
+    const durationMs = Date.now() - started
+    getMetrics().recordHttpCompletion({ ...details, durationMs })
+    if (logEntry) {
+      logEntry.durationMs = durationMs
+      if (contentType.includes("application/json") && typeof response.clone === "function") {
+        try {
+          const clone = response.clone()
+          clone.text().then((text) => {
+            logEntry.responseBytes = Buffer.byteLength(text, "utf8")
+            logEntry.responsePreview = text.slice(0, CAPTURE_RESPONSE_PREVIEW_CHARS)
+            logEntry.toolCalls = extractToolCallsFromText(text)
+          }).catch(() => {})
+        } catch {
+          // Response cloning is best-effort capture only.
+        }
+      }
+    }
     return response
   }
 }
@@ -3323,14 +4804,19 @@ async function startProxyServer(client) {
     return null
   }
 
-  const hostname = process.env.OPENCODE_LLM_PROXY_HOST ?? "127.0.0.1"
-  const port = Number.parseInt(process.env.OPENCODE_LLM_PROXY_PORT ?? "4010", 10)
+  let hostname
+  let port
   let config
   try {
+    const fileInfo = inspectUnifiedConfigFile()
+    if (fileInfo.error) {
+      throw new ProxyError(`Invalid config file ${fileInfo.path}: ${fileInfo.error}`, 500, "invalid_config")
+    }
     config = loadConfig()
+    hostname = config.server.host
+    port = config.server.port
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new ProxyError("Proxy port must be between 1 and 65535.", 500, "invalid_config")
-    const normalizedHost = hostname.replace(/^\[|\]$/g, "")
-    const loopback = normalizedHost === "localhost" || normalizedHost === "::1" || normalizedHost.startsWith("127.") || normalizedHost.startsWith("::ffff:127.")
+    const loopback = isLoopbackHost(hostname)
     if (!loopback && config.tokens.length === 0) {
       throw new ProxyError("A bearer token is required when binding beyond loopback.", 500, "invalid_config")
     }
@@ -3347,7 +4833,7 @@ async function startProxyServer(client) {
       hostname,
       port,
       idleTimeout: resolveIdleTimeoutSeconds(config),
-      fetch: createProxyFetchHandler(client),
+      fetch: createProxyFetchHandler(client, { hostname, port, startedAt: Date.now() }),
     })
   } catch (error) {
     // Never fail OpenCode startup because the proxy port is busy.
@@ -3369,7 +4855,7 @@ async function startProxyServer(client) {
   await safeLog(client, "info", "OpenAI proxy server started", {
     hostname,
     port,
-    protected: Boolean(process.env.OPENCODE_LLM_PROXY_TOKEN),
+    protected: config.tokens.length > 0,
   })
   return server
 }

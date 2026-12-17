@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/KochC/opencode-llm-proxy/main/llm-proxy.schema.json",
+  "title": "opencode-llm-proxy configuration",
+  "description": "Configuration file for opencode-llm-proxy (~/.config/opencode/llm-proxy.json by default).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional JSON Schema reference for editor validation."
+    },
+    "server": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^/\\s]+$",
+          "default": "127.0.0.1",
+          "description": "Bind address. Changing it requires a plugin restart."
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 4010,
+          "description": "TCP port. Changing it requires a plugin restart."
+        }
+      }
+    },
+    "tokens": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Accepted bearer tokens. Combined with OPENCODE_LLM_PROXY_TOKEN and OPENCODE_LLM_PROXY_TOKENS."
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requestTimeoutMs": { "type": "integer", "minimum": 1, "maximum": 3600000, "default": 120000 },
+        "idleTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255,
+          "description": "Omit to derive from requestTimeoutMs."
+        },
+        "maxRequestBytes": { "type": "integer", "minimum": 1, "maximum": 104857600, "default": 33554432 },
+        "maxConcurrentRequests": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 8 },
+        "maxQueuedRequests": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 32 },
+        "bridgeAcquireTimeoutMs": { "type": "integer", "minimum": 1, "maximum": 3600000, "default": 10000 },
+        "bridgeMaxQueue": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 32 },
+        "deleteTimeoutMs": { "type": "integer", "minimum": 100, "maximum": 60000, "default": 5000 },
+        "keepSessions": { "type": "boolean", "default": false }
+      }
+    },
+    "cors": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "origins": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 },
+          "default": []
+        },
+        "allowPrivateNetwork": { "type": "boolean", "default": false }
+      }
+    },
+    "aliases": {
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          { "type": "string", "minLength": 1 },
+          {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          }
+        ]
+      },
+      "default": {},
+      "description": "Alias to model id or ordered fallback list."
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false }
+      }
+    },
+    "remoteMedia": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "allowedSchemes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "enum": ["https", "http"] },
+          "default": ["https"]
+        },
+        "maxBytes": { "type": "integer", "minimum": 1, "maximum": 104857600, "default": 1048576 },
+        "maxItems": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 4 },
+        "maxTotalItems": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 64 },
+        "maxRedirects": { "type": "integer", "minimum": 0, "maximum": 100, "default": 3 },
+        "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 3600000, "default": 10000 }
+      }
+    },
+    "passthrough": {
+      "description": "Direct upstream passthrough. Set to null to disable and ignore the legacy passthrough file.",
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["baseUrl"],
+          "properties": {
+            "baseUrl": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^https?://",
+              "description": "Upstream base URL using http or https."
+            },
+            "prefix": {
+              "type": "string",
+              "description": "Model prefix routed to this upstream."
+            },
+            "unprefixed": {
+              "type": "boolean",
+              "default": false,
+              "description": "Allow unprefixed model ids discovered from the upstream /v1/models endpoint."
+            },
+            "apiKey": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Optional upstream credential. Never returned by the dashboard API."
+            },
+            "authHeader": {
+              "type": "string",
+              "minLength": 1,
+              "default": "authorization",
+              "description": "Header carrying apiKey; authorization uses Bearer formatting."
+            }
+          },
+          "anyOf": [
+            { "required": ["prefix"], "properties": { "prefix": { "minLength": 1 } } },
+            { "required": ["unprefixed"], "properties": { "unprefixed": { "const": true } } }
+          ]
+        }
+      ]
+    }
+  }
+}

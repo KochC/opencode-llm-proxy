@@ -2,9 +2,9 @@
 import { fileURLToPath } from "node:url";
 import { Buffer as Buffer2 } from "node:buffer";
 import { timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 // canonical-messages.js
 function isObject(value) {
@@ -1424,6 +1424,1244 @@ function createV2Backend(ctx, options = {}) {
   return { v2: true, install, listModels: listModels2, runTurn, log };
 }
 
+// dashboard.js
+var DASHBOARD_HTML = String.raw`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>opencode-llm-proxy</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%236ea8fe'/%3E%3Cpath d='M16 24h28l-6-6m10 22H20l6 6' stroke='%230b1220' stroke-width='5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+:root {
+  color-scheme: dark light;
+  --bg: #0e1117;
+  --panel: #161b24;
+  --panel-2: #1c2330;
+  --border: #2a3342;
+  --text: #e8edf5;
+  --muted: #93a0b4;
+  --accent: #6ea8fe;
+  --accent-2: #3984ff;
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --err: #f87171;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f4f6fa;
+    --panel: #ffffff;
+    --panel-2: #f8fafc;
+    --border: #dbe2ec;
+    --text: #172033;
+    --muted: #5d6b80;
+    --accent: #1d5fd6;
+    --accent-2: #0f4bb8;
+    --ok: #15803d;
+    --warn: #b45309;
+    --err: #b91c1c;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  min-height: 100vh;
+}
+button, input, textarea, select { font: inherit; color: inherit; }
+.mono { font-family: var(--mono); }
+.muted { color: var(--muted); }
+.hidden { display: none !important; }
+code, pre { font-family: var(--mono); }
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.logo {
+  width: 36px; height: 36px; border-radius: 10px;
+  display: grid; place-items: center;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: #08101f; font-weight: 800; font-family: var(--mono); font-size: 12px;
+  flex: none;
+}
+.brand h1 { font-size: 16px; margin: 0; line-height: 1.2; }
+.brand .sub { font-size: 12px; color: var(--muted); }
+.top-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+
+.authbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 12px 22px; border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--warn) 12%, var(--panel));
+}
+.auth-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.error { color: var(--err); font-size: 12px; }
+
+.tabs {
+  display: flex; gap: 4px; padding: 0 22px; border-bottom: 1px solid var(--border);
+  background: var(--panel); overflow-x: auto;
+}
+.tab {
+  background: transparent; border: 0; border-bottom: 2px solid transparent;
+  padding: 11px 12px; color: var(--muted); cursor: pointer; white-space: nowrap;
+}
+.tab:hover { color: var(--text); }
+.tab.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+
+main { max-width: 1240px; margin: 0 auto; padding: 22px; }
+.panel { display: none; }
+.panel.active { display: block; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; }
+.split { display: grid; grid-template-columns: minmax(260px, 340px) 1fr; gap: 16px; align-items: start; }
+@media (max-width: 860px) { .split { grid-template-columns: 1fr; } }
+
+.card {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+  padding: 16px; min-width: 0;
+}
+.card h2 { font-size: 14px; margin: 0 0 10px; }
+.card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.card-head h2 { margin-bottom: 4px; }
+.card p.muted { margin: 0 0 10px; font-size: 12px; }
+
+.kv { display: grid; grid-template-columns: minmax(110px, 40%) 1fr; gap: 6px 12px; font-size: 13px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; word-break: break-word; }
+
+.badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 1px solid var(--border); background: var(--panel-2);
+  border-radius: 999px; padding: 2px 8px; font-size: 11px; line-height: 1.5;
+  white-space: nowrap;
+}
+.badge.muted { color: var(--muted); }
+.badge.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
+.badge.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+.badge.err { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, var(--border)); }
+.badge.info { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+
+.btn {
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+  padding: 7px 11px; cursor: pointer;
+}
+.btn:hover { border-color: var(--accent); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #08101f; font-weight: 600; }
+.btn.small { padding: 3px 8px; font-size: 12px; }
+input[type="text"], input[type="password"], input[type="number"], textarea, select {
+  width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 10px; outline: none;
+}
+input:focus, textarea:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent); }
+textarea { resize: vertical; }
+
+.form { display: grid; gap: 12px; }
+.form label { display: grid; gap: 5px; font-size: 12px; color: var(--muted); }
+.form label.inline { display: flex; align-items: center; gap: 8px; color: var(--text); }
+.form label.inline input { width: auto; }
+.row { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
+.row > label { flex: 1 1 140px; }
+.row > .btn { flex: none; }
+.row > label.inline { flex: none; padding-bottom: 8px; }
+
+.output {
+  margin: 14px 0 0; padding: 12px; background: var(--bg); border: 1px solid var(--border);
+  border-radius: 8px; white-space: pre-wrap; word-break: break-word; min-height: 54px;
+  max-height: 520px; overflow: auto; font-size: 13px;
+}
+.output.small { max-height: 220px; font-size: 12px; }
+details { margin-top: 10px; }
+summary { cursor: pointer; color: var(--muted); }
+
+.table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+th { color: var(--muted); font-weight: 500; font-size: 12px; background: var(--panel-2); white-space: nowrap; }
+td.mono { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+td.nowrap { white-space: nowrap; }
+
+.aliases { display: grid; gap: 10px; }
+.alias { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.alias-name { font-family: var(--mono); font-size: 12px; font-weight: 600; }
+
+.snippets { display: grid; gap: 14px; }
+.snippet { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.snippet-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 10px; background: var(--panel-2); border-bottom: 1px solid var(--border);
+}
+.snippet-head strong { font-size: 13px; }
+.snippet pre { margin: 0; padding: 12px; overflow-x: auto; background: var(--bg); font-size: 12px; }
+
+.cfg-card label { display: grid; gap: 5px; font-size: 12px; color: var(--muted); }
+.cfg-card label.inline { display: flex; align-items: center; gap: 8px; color: var(--text); }
+.cfg-card label.inline input { width: auto; }
+.cfg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.cfg-card textarea { width: 100%; min-height: 110px; font-family: var(--mono); font-size: 12px; }
+
+.checks { display: grid; gap: 10px; }
+.check { display: flex; align-items: flex-start; gap: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); }
+.check-body { min-width: 0; }
+.check-title { font-weight: 600; font-size: 13px; }
+.check-msg { color: var(--muted); font-size: 12px; word-break: break-word; }
+.check-hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
+
+.stack { display: grid; gap: 16px; }
+a { color: var(--accent); }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">OLP</div>
+    <div>
+      <h1>opencode-llm-proxy</h1>
+      <div id="version" class="sub">dashboard</div>
+    </div>
+  </div>
+  <div class="top-actions">
+    <span id="conn" class="badge muted">loading</span>
+    <button id="refresh" class="btn">Refresh all</button>
+  </div>
+</header>
+
+<div id="authbar" class="authbar hidden">
+  <div><strong>Bearer token required.</strong> <span class="muted">Stored in this browser tab only.</span></div>
+  <div class="auth-controls">
+    <input id="token" type="password" placeholder="Paste OPENCODE_LLM_PROXY_TOKEN" autocomplete="off" style="width: 260px; max-width: 100%;">
+    <button id="unlock" class="btn primary">Unlock</button>
+    <span id="autherr" class="error"></span>
+  </div>
+</div>
+
+<nav class="tabs" aria-label="Sections">
+  <button class="tab active" data-tab="overview">Overview</button>
+  <button class="tab" data-tab="playground">Playground</button>
+  <button class="tab" data-tab="models">Models &amp; aliases</button>
+  <button class="tab" data-tab="requests">Requests</button>
+  <button class="tab" data-tab="clients">Clients</button>
+  <button class="tab" data-tab="settings">Settings</button>
+  <button class="tab" data-tab="doctor">Doctor</button>
+</nav>
+
+<main>
+  <section id="panel-overview" class="panel active">
+    <div id="overview-cards" class="cards"></div>
+  </section>
+
+  <section id="panel-playground" class="panel">
+    <div class="card">
+      <h2>Playground</h2>
+      <p class="muted">Send an OpenAI Chat Completions request through the proxy, with streaming enabled by default.</p>
+      <form id="play-form" class="form">
+        <div class="row">
+          <label>Model or alias
+            <input id="play-model" list="model-list" placeholder="provider/model or alias" required>
+          </label>
+          <label class="inline"><input id="play-stream" type="checkbox" checked> stream</label>
+        </div>
+        <datalist id="model-list"></datalist>
+        <label>System prompt (optional)
+          <textarea id="play-system" rows="2" placeholder="Optional system prompt"></textarea>
+        </label>
+        <label>User message
+          <textarea id="play-message" rows="4" required>Hello!</textarea>
+        </label>
+        <div class="row">
+          <label>Temperature (optional)
+            <input id="play-temp" type="number" step="0.1" min="0" max="2" placeholder="0.7">
+          </label>
+          <label>Max tokens (optional)
+            <input id="play-maxtok" type="number" min="1" placeholder="1024">
+          </label>
+        </div>
+        <div class="row">
+          <button class="btn primary" type="submit">Send</button>
+          <button class="btn" type="button" id="play-clear">Clear output</button>
+          <span id="play-status" class="muted"></span>
+        </div>
+      </form>
+      <pre id="play-output" class="output"></pre>
+      <details id="play-details" class="hidden">
+        <summary>Tool calls / usage / finish</summary>
+        <pre id="play-meta" class="output small"></pre>
+      </details>
+    </div>
+  </section>
+
+  <section id="panel-models" class="panel">
+    <div class="split">
+      <div class="card">
+        <h2>Model aliases</h2>
+        <p class="muted">Configured with OPENCODE_LLM_PROXY_MODEL_ALIASES. Aliases can point to one model or an ordered fallback list.</p>
+        <div id="aliases" class="aliases"></div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>Configured models <span id="model-count" class="badge muted"></span></h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Model ID</th><th>Name</th><th>Inputs</th><th>Context</th><th>Status</th></tr>
+            </thead>
+            <tbody id="models-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="panel-requests" class="panel">
+    <div class="stack">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Recent requests</h2>
+            <p class="muted">In-memory capture of the latest proxied traffic (dashboard and API requests excluded). Click Inspect for request/response details, tool calls, and replay.</p>
+          </div>
+          <button id="requests-refresh" class="btn">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Time</th><th>Method</th><th>Path</th><th>Status</th><th>Duration</th><th>Model</th><th>Tags</th><th></th></tr>
+            </thead>
+            <tbody id="requests-body"></tbody>
+          </table>
+        </div>
+      </div>
+      <div id="request-detail" class="card hidden">
+        <div class="card-head">
+          <div>
+            <h2 id="rd-title">Request details</h2>
+            <p id="rd-sub" class="muted"></p>
+          </div>
+          <button id="rd-close" class="btn small">Close</button>
+        </div>
+        <div id="rd-body" class="stack"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="panel-clients" class="panel">
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>Client snippets</h2>
+          <p class="muted">Generated for <span id="clients-origin" class="mono"></span>. Replace the token placeholder when auth is enabled.</p>
+        </div>
+      </div>
+      <div id="clients" class="snippets"></div>
+    </div>
+  </section>
+
+  <section id="panel-settings" class="panel">
+    <div class="stack">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Configuration</h2>
+            <p class="muted">Saved to <span id="cfg-path" class="mono"></span>. Environment variables override file values. Server host/port changes apply after restart; everything else hot-reloads.</p>
+          </div>
+          <button id="cfg-save" class="btn primary">Save config</button>
+        </div>
+        <div id="cfg-env-note" class="muted"></div>
+        <div id="cfg-status" class="muted"></div>
+        <div id="cfg-error" class="error" style="margin-top:6px"></div>
+      </div>
+      <div id="cfg-form" class="cards"></div>
+    </div>
+  </section>
+
+  <section id="panel-doctor" class="panel">
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>Diagnostics</h2>
+          <p class="muted">Quick checks of the running proxy configuration.</p>
+        </div>
+        <button id="doctor-refresh" class="btn">Run checks</button>
+      </div>
+      <div id="doctor" class="checks"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+(function () {
+  'use strict'
+
+  var state = {
+    token: '',
+    tab: 'overview',
+    overview: null,
+    models: [],
+    clients: [],
+    configData: null,
+    detailId: null
+  }
+
+  try { state.token = sessionStorage.getItem('olpToken') || '' } catch (e) {}
+
+  function byId(id) { return document.getElementById(id) }
+
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+    })
+  }
+
+  function authHeaders(extra) {
+    var headers = Object.assign({}, extra || {})
+    if (state.token) headers.Authorization = 'Bearer ' + state.token
+    return headers
+  }
+
+  function setConn(kind, text) {
+    var el = byId('conn')
+    el.className = 'badge ' + (kind || 'muted')
+    el.textContent = text
+  }
+
+  function showAuth(flag) {
+    byId('authbar').classList.toggle('hidden', !flag)
+    if (flag) byId('token').focus()
+  }
+
+  function formatDuration(ms) {
+    if (typeof ms !== 'number' || !isFinite(ms)) return '-'
+    var s = Math.floor(ms / 1000)
+    var d = Math.floor(s / 86400)
+    var h = Math.floor((s % 86400) / 3600)
+    var m = Math.floor((s % 3600) / 60)
+    var sec = s % 60
+    if (d > 0) return d + 'd ' + h + 'h'
+    if (h > 0) return h + 'h ' + m + 'm'
+    if (m > 0) return m + 'm ' + sec + 's'
+    return sec + 's'
+  }
+
+  function formatBytes(bytes) {
+    if (typeof bytes !== 'number') return '-'
+    if (bytes >= 1048576) return (bytes / 1048576).toFixed(bytes % 1048576 === 0 ? 0 : 1) + ' MiB'
+    if (bytes >= 1024) return (bytes / 1024).toFixed(bytes % 1024 === 0 ? 0 : 1) + ' KiB'
+    return bytes + ' B'
+  }
+
+  function formatNumber(value) {
+    if (typeof value !== 'number' || !isFinite(value)) return '-'
+    return String(value)
+  }
+
+  function badge(kind, text) {
+    return '<span class="badge ' + kind + '">' + esc(text) + '</span>'
+  }
+
+  function kv(rows) {
+    return '<dl class="kv">' + rows.map(function (row) {
+      return '<dt>' + esc(row[0]) + '</dt><dd>' + row[1] + '</dd>'
+    }).join('') + '</dl>'
+  }
+
+  function card(title, body) {
+    return '<div class="card"><h2>' + esc(title) + '</h2>' + body + '</div>'
+  }
+
+  async function api(path, options) {
+    options = options || {}
+    var response = await fetch(path, {
+      method: options.method || 'GET',
+      headers: authHeaders(options.headers),
+      body: options.body
+    })
+    if (response.status === 401) {
+      showAuth(true)
+      setConn('err', 'auth required')
+      throw new Error('Unauthorized - enter the proxy bearer token to continue.')
+    }
+    showAuth(false)
+    var data = null
+    var text = await response.text()
+    try { data = text ? JSON.parse(text) : null } catch (e) {}
+    if (!response.ok) {
+      var message = data && data.error && data.error.message ? data.error.message : ('HTTP ' + response.status)
+      throw new Error(message)
+    }
+    return data
+  }
+
+  function renderOverview(d) {
+    var entries = []
+    var server = d.server || {}
+    var auth = d.auth || {}
+    var limits = d.limits || {}
+    var metrics = d.metrics || {}
+    var remote = d.remoteMedia || {}
+    var pt = d.passthrough || {}
+    var cfgFile = d.configFile || {}
+
+    entries.push(card('Server', kv([
+      ['Endpoint', '<span class="mono">http://' + esc(server.host || '?') + ':' + esc(server.port || '?') + '</span>'],
+      ['Version', esc(d.version || 'unknown')],
+      ['Backend', d.v2 ? 'OpenCode V2' : 'OpenCode V1'],
+      ['Runtime', esc(d.runtime || '-')],
+      ['Uptime', esc(formatDuration(d.uptimeMs))],
+      ['Bind', d.loopback ? badge('ok', 'loopback only') : badge('warn', 'network exposed')],
+      ['Auth', auth.required ? badge('ok', String(auth.tokenCount) + ' token(s) configured') : badge('info', 'no token (loopback)')],
+      ['Config file', cfgFile.error ? badge('warn', 'invalid (last good active)') : (cfgFile.exists ? '<span class="mono">' + esc(cfgFile.path) + '</span>' : '<span class="muted">defaults (not created yet)</span>')]
+    ])))
+
+    var ptBody
+    if (pt.error) {
+      ptBody = '<p style="margin:0 0 10px">' + badge('warn', 'disabled') + '</p>' +
+        '<div class="check-msg">' + esc(pt.error) + '</div>' +
+        '<div class="check-hint mono">' + esc(pt.path || '') + '</div>'
+    } else if (!pt.enabled) {
+      ptBody = '<p style="margin:0 0 10px">' + badge('muted', 'not configured') + '</p>' +
+        '<div class="check-msg">Optional direct-upstream passthrough. Config path: <span class="mono">' + esc(pt.path || '') + '</span></div>'
+    } else {
+      ptBody = '<p style="margin:0 0 10px">' + badge('ok', 'enabled') + '</p>' + kv([
+        ['Base URL', '<span class="mono">' + esc(pt.baseUrl || '-') + '</span>'],
+        ['Prefix', pt.prefix ? '<span class="mono">' + esc(pt.prefix) + '</span>' : '<span class="muted">none</span>'],
+        ['Unprefixed discovery', pt.unprefixed ? 'yes' : 'no'],
+        ['Auth header', '<span class="mono">' + esc(pt.authHeader || '-') + '</span>'],
+        ['API key', pt.apiKeyConfigured ? 'configured' : 'not set'],
+        ['Config source', esc(pt.source || 'file') + ' · <span class="mono">' + esc(pt.path || '-') + '</span>']
+      ])
+    }
+    entries.push(card('Direct upstream passthrough', ptBody))
+
+    entries.push(card('Limits &amp; toggles', kv([
+      ['Models', '<span id="ov-models-count">' + String(state.models.length) + '</span>'],
+      ['Aliases', String(Object.keys(d.aliases || {}).length)],
+      ['Metrics', metrics.enabled ? badge('ok', 'enabled') + ' <a href="/metrics" target="_blank" rel="noreferrer">/metrics</a>' : badge('muted', 'disabled')],
+      ['Remote media', remote.enabled ? badge('warn', 'enabled') : badge('muted', 'disabled')],
+      ['Keep sessions', limits.keepSessions ? badge('warn', 'enabled') : badge('muted', 'disabled')],
+      ['Request timeout', esc(String(limits.requestTimeoutMs || '-')) + ' ms'],
+      ['Max request body', esc(formatBytes(limits.maxRequestBytes))],
+      ['Concurrency', esc(String(limits.maxConcurrentRequests || '-')) + ' active / ' + esc(String(limits.maxQueuedRequests || '-')) + ' queued']
+    ])))
+
+    var aliases = d.aliases || {}
+    var aliasNames = Object.keys(aliases)
+    var aliasBody = aliasNames.length === 0
+      ? '<div class="muted">No model aliases configured.</div>'
+      : '<div class="aliases">' + aliasNames.map(function (name) {
+          var value = aliases[name]
+          var targets = Array.isArray(value) ? value : [value]
+          return '<div class="alias"><span class="alias-name">' + esc(name) + '</span><span class="muted">&rarr;</span>' +
+            targets.map(function (target) { return badge('info', target) }).join('') + '</div>'
+        }).join('') + '</div>'
+    entries.push(card('Model aliases', aliasBody))
+
+    byId('overview-cards').innerHTML = entries.join('')
+  }
+
+  async function loadOverview() {
+    var d = await api('/api/overview')
+    state.overview = d
+    byId('version').textContent = 'v' + (d.version || 'unknown') + ' · ' + (d.server && d.server.host ? d.server.host : 'local') + ':' + (d.server && d.server.port ? d.server.port : '4010')
+    renderOverview(d)
+  }
+
+  function inputList(capabilities) {
+    var input = capabilities && capabilities.input
+    if (Array.isArray(input)) return input.join(', ')
+    if (input && typeof input === 'object') {
+      var keys = Object.keys(input).filter(function (key) { return input[key] })
+      return keys.length ? keys.join(', ') : '-'
+    }
+    return '-'
+  }
+
+  function renderModels(d) {
+    var models = d.models || []
+    state.models = models
+    var aliases = d.aliases || {}
+    var aliasNames = Object.keys(aliases)
+
+    var aliasEl = byId('aliases')
+    if (aliasNames.length === 0) {
+      aliasEl.innerHTML = '<div class="muted">No model aliases configured.</div>'
+    } else {
+      aliasEl.innerHTML = aliasNames.map(function (name) {
+        var value = aliases[name]
+        var targets = Array.isArray(value) ? value : [value]
+        return '<div class="alias"><span class="alias-name">' + esc(name) + '</span><span class="muted">&rarr;</span>' +
+          targets.map(function (target) { return badge('info', target) }).join('') + '</div>'
+      }).join('')
+    }
+
+    byId('model-count').textContent = String(models.length)
+    var body = byId('models-body')
+    if (models.length === 0) {
+      body.innerHTML = '<tr><td colspan="5" class="muted">No models returned by OpenCode.</td></tr>'
+    } else {
+      body.innerHTML = models.map(function (model) {
+        var limit = model.limit || {}
+        var status = model.status || 'active'
+        var statusClass = status === 'active' ? 'ok' : (status === 'deprecated' ? 'err' : 'warn')
+        var tools = model.capabilities && model.capabilities.tools === false ? ' ' + badge('warn', 'no tools') : ''
+        return '<tr>' +
+          '<td class="mono">' + esc(model.id) + '</td>' +
+          '<td>' + esc(model.name || model.modelID || '') + '</td>' +
+          '<td>' + esc(inputList(model.capabilities)) + tools + '</td>' +
+          '<td class="nowrap">' + esc(formatNumber(limit.context)) + (limit.output ? ' <span class="muted">/ ' + esc(formatNumber(limit.output)) + ' out</span>' : '') + '</td>' +
+          '<td>' + badge(statusClass, status) + '</td>' +
+          '</tr>'
+      }).join('')
+    }
+
+    var datalist = byId('model-list')
+    var names = models.map(function (m) { return m.id }).concat(aliasNames)
+    datalist.innerHTML = names.map(function (name) {
+      return '<option value="' + esc(name) + '"></option>'
+    }).join('')
+
+    var modelInput = byId('play-model')
+    if (!modelInput.value && names.length > 0) modelInput.value = names[0]
+
+    if (state.overview) renderOverview(state.overview)
+  }
+
+  async function loadModels() {
+    var d = await api('/api/models')
+    renderModels(d)
+  }
+
+  function renderRequests(d) {
+    var requests = d.requests || []
+    var body = byId('requests-body')
+    if (requests.length === 0) {
+      body.innerHTML = '<tr><td colspan="8" class="muted">No requests recorded yet. Send one through the proxy or the Playground.</td></tr>'
+      return
+    }
+    body.innerHTML = requests.map(function (req) {
+      var status = Number(req.status)
+      var statusClass = req.status == null ? 'muted' : (status >= 500 ? 'err' : (status >= 400 ? 'warn' : 'ok'))
+      var duration = req.durationMs == null ? '<span class="muted">streaming...</span>' : esc(String(req.durationMs)) + ' ms'
+      var tags = []
+      if (req.passthrough) tags.push(badge('info', 'passthrough'))
+      if (req.streaming) tags.push(badge('muted', 'streaming'))
+      if (req.replayedFrom) tags.push(badge('info', 'replay #' + req.replayedFrom))
+      if (req.messageCount != null) tags.push(badge('muted', String(req.messageCount) + ' msg'))
+      if (Array.isArray(req.toolNames) && req.toolNames.length > 0) tags.push(badge('muted', String(req.toolNames.length) + ' tool(s)'))
+      if (Array.isArray(req.toolCalls) && req.toolCalls.length > 0) tags.push(badge('info', String(req.toolCalls.length) + ' call(s)'))
+      if (req.requestId) tags.push('<span class="mono muted" title="' + esc(req.requestId) + '">' + esc(String(req.requestId).slice(0, 8)) + '</span>')
+      var modelCell = req.model
+        ? '<span class="mono">' + esc(req.model) + '</span>' + (req.format ? '<div class="muted" style="font-size:11px">' + esc(req.format) + '</div>' : '')
+        : (req.format ? '<span class="muted">' + esc(req.format) + '</span>' : '<span class="muted">-</span>')
+      return '<tr>' +
+        '<td class="nowrap">' + esc(new Date(req.time).toLocaleTimeString()) + '</td>' +
+        '<td class="nowrap">' + esc(req.method) + '</td>' +
+        '<td class="mono">' + esc(req.path) + '</td>' +
+        '<td>' + (req.status == null ? badge('muted', 'pending') : badge(statusClass, String(req.status))) + '</td>' +
+        '<td class="nowrap">' + duration + '</td>' +
+        '<td>' + modelCell + '</td>' +
+        '<td>' + tags.join(' ') + '</td>' +
+        '<td><button class="btn small detail-btn" data-id="' + esc(String(req.id)) + '">Inspect</button></td>' +
+        '</tr>'
+    }).join('')
+    Array.prototype.forEach.call(body.querySelectorAll('.detail-btn'), function (button) {
+      button.addEventListener('click', function () {
+        showRequestDetail(Number(button.getAttribute('data-id'))).catch(function (error) {
+          byId('request-detail').classList.remove('hidden')
+          byId('rd-title').textContent = 'Request details'
+          byId('rd-sub').textContent = ''
+          byId('rd-body').innerHTML = '<div class="error">' + esc(error instanceof Error ? error.message : String(error)) + '</div>'
+        })
+      })
+    })
+  }
+
+  async function loadRequests() {
+    var d = await api('/api/requests?limit=100')
+    renderRequests(d)
+  }
+
+  function toolCallHtml(call) {
+    var args = call.arguments
+    if (typeof args !== 'string') {
+      try { args = JSON.stringify(args, null, 2) } catch (e) { args = String(args) }
+    }
+    return '<div class="check">' +
+      '<span class="badge info">call</span>' +
+      '<div class="check-body"><div class="check-title mono">' + esc(call.name) + '</div>' +
+      '<pre class="output small">' + esc(args == null ? '' : args) + '</pre></div></div>'
+  }
+
+  async function showRequestDetail(id) {
+    state.detailId = id
+    var d = await api('/api/requests/' + id)
+    var req = d.request
+    var container = byId('request-detail')
+    container.classList.remove('hidden')
+    byId('rd-title').textContent = 'Request #' + req.id + ' - ' + req.method + ' ' + req.path
+    var subtitle = []
+    if (req.format) subtitle.push(req.format)
+    if (req.model) subtitle.push(req.model)
+    subtitle.push(req.stream ? 'stream' : 'non-stream')
+    if (req.messageCount != null) subtitle.push(req.messageCount + ' message(s)')
+    if (req.toolNames && req.toolNames.length) subtitle.push(req.toolNames.length + ' tool(s) requested')
+    if (req.replayedFrom) subtitle.push('replay of #' + req.replayedFrom)
+    byId('rd-sub').textContent = subtitle.join(' · ')
+
+    var status = Number(req.status)
+    var statusClass = status >= 500 ? 'err' : (status >= 400 ? 'warn' : 'ok')
+    var html = []
+
+    html.push('<div class="card"><h2>Summary</h2>' + kv([
+      ['Status', badge(statusClass, String(req.status))],
+      ['Duration', req.durationMs == null ? '<span class="muted">streaming...</span>' : esc(String(req.durationMs)) + ' ms'],
+      ['Model', req.model ? '<span class="mono">' + esc(req.model) + '</span>' : '-'],
+      ['Format', esc(req.format || '-')],
+      ['Stream', req.stream ? 'yes' : 'no'],
+      ['Messages', req.messageCount == null ? '-' : esc(String(req.messageCount))],
+      ['Requested tools', Array.isArray(req.toolNames) && req.toolNames.length ? req.toolNames.map(function (name) { return badge('info', name) }).join(' ') : '<span class="muted">none</span>'],
+      ['Captured tool calls', esc(String(Array.isArray(req.toolCalls) ? req.toolCalls.length : 0))],
+      ['Request ID', req.requestId ? '<span class="mono">' + esc(req.requestId) + '</span>' : '-'],
+      ['Passthrough', req.passthrough ? badge('info', 'yes') : 'no'],
+      ['Replay of', req.replayedFrom ? '#' + esc(String(req.replayedFrom)) : '-'],
+      ['Provider override', req.providerOverride ? esc(req.providerOverride) : '-'],
+      ['Variant', req.variant ? esc(req.variant) : '-'],
+      ['Body size', req.bodyBytes ? esc(formatBytes(req.bodyBytes)) : '-']
+    ]) + '</div>')
+
+    if (Array.isArray(req.toolCalls) && req.toolCalls.length > 0) {
+      html.push('<div class="card"><h2>Captured tool calls <span class="badge info">' + req.toolCalls.length + '</span></h2>' +
+        '<div class="checks">' + req.toolCalls.map(toolCallHtml).join('') + '</div></div>')
+    }
+
+    html.push('<div class="card"><h2>Request body' + (req.bodyTruncated ? ' ' + badge('warn', 'too large to capture') : '') + '</h2>' +
+      '<pre class="output small">' + esc(req.body || (req.bodyTruncated ? '(body exceeded capture limit)' : '(no body)')) + '</pre></div>')
+
+    if (req.responsePreview) {
+      html.push('<div class="card"><h2>Response preview' + (req.responseTruncated ? ' ' + badge('warn', 'truncated') : '') + '</h2>' +
+        '<pre class="output small">' + esc(req.responsePreview) + '</pre></div>')
+    }
+
+    if (req.body) {
+      html.push('<div class="card"><h2>Replay</h2>' +
+        '<p class="muted">Re-sends the captured request through this proxy. Optionally override the model.</p>' +
+        '<div class="row"><label>Model override (optional)<input id="rd-replay-model" type="text" placeholder="keep original model"></label>' +
+        '<button id="rd-replay" class="btn primary">Replay</button><span id="rd-replay-status" class="muted"></span></div>' +
+        '<pre id="rd-replay-result" class="output hidden"></pre></div>')
+    } else {
+      html.push('<div class="card"><h2>Replay</h2><div class="muted">' +
+        (req.bodyTruncated ? 'Request body was too large to store; replay is unavailable.' : 'No captured request body for this request.') +
+        '</div></div>')
+    }
+
+    byId('rd-body').innerHTML = html.join('')
+    var replayButton = byId('rd-replay')
+    if (replayButton) {
+      replayButton.addEventListener('click', function () { replayRequest(req.id) })
+    }
+  }
+
+  async function replayRequest(id) {
+    var button = byId('rd-replay')
+    var status = byId('rd-replay-status')
+    var resultEl = byId('rd-replay-result')
+    var modelInput = byId('rd-replay-model')
+    var override = {}
+    if (modelInput && modelInput.value.trim()) override.model = modelInput.value.trim()
+    if (button) button.disabled = true
+    status.textContent = 'Replaying...'
+    resultEl.classList.add('hidden')
+    try {
+      var result = await api('/api/requests/' + id + '/replay', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(override)
+      })
+      resultEl.textContent = 'HTTP ' + result.status + ' in ' + result.durationMs + ' ms' + (result.truncated ? ' (truncated)' : '') +
+        (result.replayRequestId ? ' · logged as request #' + result.replayRequestId : '') + '\n\n' + (result.body || '')
+      resultEl.classList.remove('hidden')
+      status.textContent = result.ok ? 'Done' : 'Completed with error status'
+      loadRequests().catch(function () {})
+    } catch (error) {
+      resultEl.textContent = 'Error: ' + (error instanceof Error ? error.message : String(error))
+      resultEl.classList.remove('hidden')
+      status.textContent = ''
+    } finally {
+      if (button) button.disabled = false
+    }
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text)
+      return
+    }
+    var area = document.createElement('textarea')
+    area.value = text
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    try { document.execCommand('copy') } finally { document.body.removeChild(area) }
+  }
+
+  function renderClients(d) {
+    state.clients = d.clients || []
+    byId('clients-origin').textContent = d.baseUrl || ''
+    var container = byId('clients')
+    if (state.clients.length === 0) {
+      container.innerHTML = '<div class="muted">No client snippets available.</div>'
+      return
+    }
+    container.innerHTML = state.clients.map(function (client, index) {
+      return '<div class="snippet">' +
+        '<div class="snippet-head"><strong>' + esc(client.label) + '</strong>' +
+        '<button class="btn small copy-btn" data-index="' + index + '">Copy</button></div>' +
+        '<pre><code>' + esc(client.code) + '</code></pre>' +
+        '</div>'
+    }).join('')
+    Array.prototype.forEach.call(container.querySelectorAll('.copy-btn'), function (button) {
+      button.addEventListener('click', async function () {
+        var client = state.clients[Number(button.getAttribute('data-index'))]
+        if (!client) return
+        try {
+          await copyText(client.code)
+          button.textContent = 'Copied'
+          setTimeout(function () { button.textContent = 'Copy' }, 1500)
+        } catch (e) {
+          button.textContent = 'Copy failed'
+        }
+      })
+    })
+  }
+
+  async function loadClients() {
+    var d = await api('/api/clients')
+    renderClients(d)
+  }
+
+  function inputField(label, id, value, options) {
+    options = options || {}
+    var attrs = ' id="' + id + '" type="' + (options.type || 'text') + '"'
+    if (options.step) attrs += ' step="' + options.step + '"'
+    if (options.min !== undefined) attrs += ' min="' + options.min + '"'
+    if (options.placeholder) attrs += ' placeholder="' + esc(options.placeholder) + '"'
+    return '<label>' + esc(label) + '<input' + attrs + ' value="' + esc(value == null ? '' : value) + '"></label>'
+  }
+
+  function checkField(label, id, checked) {
+    return '<label class="inline"><input id="' + id + '" type="checkbox"' + (checked ? ' checked' : '') + '> ' + esc(label) + '</label>'
+  }
+
+  function renderConfig(d) {
+    state.configData = d
+    byId('cfg-path').textContent = d.path || ''
+    byId('cfg-env-note').textContent = d.envOverrides && d.envOverrides.length > 0
+      ? 'Environment overrides active (take precedence over file): ' + d.envOverrides.join(', ')
+      : 'No environment overrides active.'
+    byId('cfg-error').textContent = d.error ? 'Config file error: ' + d.error : ''
+
+    var c = d.config || {}
+    var limits = c.limits || {}
+    var cors = c.cors || {}
+    var remote = c.remoteMedia || {}
+    var pt = d.passthrough || {}
+    var cards = []
+
+    cards.push('<div class="card cfg-card"><h2>Server &amp; auth</h2><div class="cfg-grid">' +
+      inputField('Host (restart required)', 'cfg-server-host', c.server ? c.server.host : '') +
+      inputField('Port (restart required)', 'cfg-server-port', c.server ? c.server.port : '', { type: 'number', min: 1 }) +
+      '</div><p class="muted" style="margin:10px 0 0;font-size:12px">Bearer tokens: ' +
+      (c.auth && c.auth.required ? esc(String(c.auth.tokenCount)) + ' configured (tokens stay hidden and are edited in the config file or env)' : 'none configured (loopback only)') +
+      '</p></div>')
+
+    cards.push('<div class="card cfg-card"><h2>Limits &amp; timeouts</h2><div class="cfg-grid">' +
+      inputField('Request timeout (ms)', 'cfg-request-timeout', limits.requestTimeoutMs, { type: 'number', min: 1 }) +
+      inputField('Idle timeout (s, blank = auto)', 'cfg-idle-timeout', limits.idleTimeoutSeconds == null ? '' : limits.idleTimeoutSeconds, { type: 'number', min: 0 }) +
+      inputField('Max request body (MiB)', 'cfg-max-request-mib', ((limits.maxRequestBytes || 0) / 1048576), { type: 'number', min: 0, step: '0.01' }) +
+      inputField('Max concurrent requests', 'cfg-max-concurrent', limits.maxConcurrentRequests, { type: 'number', min: 1 }) +
+      inputField('Max queued requests', 'cfg-max-queued', limits.maxQueuedRequests, { type: 'number', min: 0 }) +
+      inputField('Bridge acquire timeout (ms)', 'cfg-bridge-timeout', limits.bridgeAcquireTimeoutMs, { type: 'number', min: 1 }) +
+      inputField('Bridge max queue', 'cfg-bridge-max-queue', limits.bridgeMaxQueue, { type: 'number', min: 0 }) +
+      inputField('Delete timeout (ms)', 'cfg-delete-timeout', limits.deleteTimeoutMs, { type: 'number', min: 100 }) +
+      '</div><div style="margin-top:10px">' + checkField('Keep temporary OpenCode sessions', 'cfg-keep-sessions', limits.keepSessions) + '</div></div>')
+
+    cards.push('<div class="card cfg-card"><h2>CORS &amp; metrics</h2>' +
+      '<label>Allowed browser origins (one per line, * for all)<textarea id="cfg-cors-origins">' + esc((cors.origins || []).join('\n')) + '</textarea></label>' +
+      '<div style="margin-top:10px; display:grid; gap:8px">' +
+      checkField('Allow browser Private Network Access preflights', 'cfg-cors-pnp', cors.allowPrivateNetwork) +
+      checkField('Enable Prometheus metrics at /metrics', 'cfg-metrics-enabled', c.metrics && c.metrics.enabled) +
+      '</div></div>')
+
+    cards.push('<div class="card cfg-card"><h2>Model aliases</h2>' +
+      '<label>Aliases JSON (alias to model id or ordered fallback array)<textarea id="cfg-aliases">' + esc(JSON.stringify(c.aliases || {}, null, 2)) + '</textarea></label></div>')
+
+    cards.push('<div class="card cfg-card"><h2>Remote media</h2><div class="cfg-grid">' +
+      inputField('Allowed schemes (comma separated)', 'cfg-rm-schemes', (remote.allowedSchemes || []).join(', ')) +
+      inputField('Max bytes per item (MiB)', 'cfg-rm-max-mib', ((remote.maxBytes || 0) / 1048576), { type: 'number', min: 0, step: '0.01' }) +
+      inputField('Max items per request', 'cfg-rm-max-items', remote.maxItems, { type: 'number', min: 0 }) +
+      inputField('Max total media items', 'cfg-rm-max-total-items', remote.maxTotalItems, { type: 'number', min: 1 }) +
+      inputField('Max redirects', 'cfg-rm-max-redirects', remote.maxRedirects, { type: 'number', min: 0 }) +
+      inputField('Timeout (ms)', 'cfg-rm-timeout', remote.timeoutMs, { type: 'number', min: 1 }) +
+      '</div><div style="margin-top:10px">' + checkField('Enable remote media fetching', 'cfg-rm-enabled', remote.enabled) + '</div></div>')
+
+    cards.push('<div class="card cfg-card"><h2>Direct upstream passthrough</h2>' +
+      '<p class="muted" style="margin:0 0 10px;font-size:12px">Source: ' + esc(pt.source || 'file') + ' · <span class="mono">' + esc(pt.path || '') + '</span>' +
+      (pt.error ? ' · <span class="error">' + esc(pt.error) + '</span>' : '') + '</p>' +
+      '<div class="cfg-grid">' +
+      inputField(pt.baseUrlRedacted ? 'Base URL (credentials/query hidden; leave unchanged to keep)' : 'Base URL', 'cfg-pt-baseurl', pt.baseUrl || '', { placeholder: 'https://upstream.example/v1' }) +
+      inputField('Prefix', 'cfg-pt-prefix', pt.prefix || '') +
+      inputField('Auth header', 'cfg-pt-authheader', pt.authHeader || 'authorization') +
+      inputField(pt.apiKeyConfigured ? 'API key (leave blank to keep existing)' : 'API key (optional)', 'cfg-pt-apikey', '', { type: 'password', placeholder: pt.apiKeyConfigured ? 'configured' : 'not set' }) +
+      '</div><div style="margin-top:10px; display:grid; gap:8px">' +
+      checkField('Allow unprefixed model discovery (opt-in)', 'cfg-pt-unprefixed', pt.unprefixed) +
+      (pt.apiKeyConfigured ? checkField('Clear stored API key', 'cfg-pt-clear-key', false) : '') +
+      '<p class="muted" style="margin:0;font-size:12px">Leave Base URL empty and save to disable passthrough. API keys are never returned by the API.</p></div></div>')
+
+    byId('cfg-form').innerHTML = cards.join('')
+  }
+
+  async function loadConfigData() {
+    var d = await api('/api/config')
+    renderConfig(d)
+  }
+
+  function readNumberField(id, label) {
+    var raw = byId(id).value.trim()
+    if (raw === '') throw new Error(label + ' is required.')
+    var value = Number(raw)
+    if (!isFinite(value)) throw new Error(label + ' must be a number.')
+    if (Math.floor(value) !== value) throw new Error(label + ' must be an integer.')
+    return value
+  }
+
+  async function saveConfig() {
+    byId('cfg-status').textContent = 'Saving...'
+    byId('cfg-error').textContent = ''
+    try {
+      var aliasesRaw = byId('cfg-aliases').value.trim()
+      var aliases = aliasesRaw ? JSON.parse(aliasesRaw) : {}
+      if (!aliases || typeof aliases !== 'object' || Array.isArray(aliases)) throw new Error('Aliases must be a JSON object.')
+      var limits = {
+        requestTimeoutMs: readNumberField('cfg-request-timeout', 'Request timeout'),
+        maxRequestBytes: Math.round(readNumberField('cfg-max-request-mib', 'Max request body') * 1048576),
+        maxConcurrentRequests: readNumberField('cfg-max-concurrent', 'Max concurrent requests'),
+        maxQueuedRequests: readNumberField('cfg-max-queued', 'Max queued requests'),
+        bridgeAcquireTimeoutMs: readNumberField('cfg-bridge-timeout', 'Bridge acquire timeout'),
+        bridgeMaxQueue: readNumberField('cfg-bridge-max-queue', 'Bridge max queue'),
+        deleteTimeoutMs: readNumberField('cfg-delete-timeout', 'Delete timeout'),
+        keepSessions: byId('cfg-keep-sessions').checked
+      }
+      var idleRaw = byId('cfg-idle-timeout').value.trim()
+      if (idleRaw !== '') {
+        var idleValue = Number(idleRaw)
+        if (!isFinite(idleValue) || Math.floor(idleValue) !== idleValue) throw new Error('Idle timeout must be an integer.')
+        limits.idleTimeoutSeconds = idleValue
+      }
+      var payload = {
+        config: {
+          server: {
+            host: byId('cfg-server-host').value.trim(),
+            port: readNumberField('cfg-server-port', 'Port')
+          },
+          limits: limits,
+          cors: {
+            origins: byId('cfg-cors-origins').value.split(/\n|,/).map(function (value) { return value.trim() }).filter(Boolean),
+            allowPrivateNetwork: byId('cfg-cors-pnp').checked
+          },
+          aliases: aliases,
+          metrics: { enabled: byId('cfg-metrics-enabled').checked },
+          remoteMedia: {
+            enabled: byId('cfg-rm-enabled').checked,
+            allowedSchemes: byId('cfg-rm-schemes').value.split(/[,\s]+/).map(function (value) { return value.trim() }).filter(Boolean),
+            maxBytes: Math.round(readNumberField('cfg-rm-max-mib', 'Remote media max bytes') * 1048576),
+            maxItems: readNumberField('cfg-rm-max-items', 'Remote media max items'),
+            maxTotalItems: readNumberField('cfg-rm-max-total-items', 'Max total media items'),
+            maxRedirects: readNumberField('cfg-rm-max-redirects', 'Remote media max redirects'),
+            timeoutMs: readNumberField('cfg-rm-timeout', 'Remote media timeout')
+          }
+        }
+      }
+      var baseUrl = byId('cfg-pt-baseurl').value.trim()
+      if (!baseUrl) {
+        payload.passthrough = null
+      } else {
+        var ptPayload = {
+          baseUrl: baseUrl,
+          prefix: byId('cfg-pt-prefix').value,
+          unprefixed: byId('cfg-pt-unprefixed').checked,
+          authHeader: byId('cfg-pt-authheader').value.trim()
+        }
+        var apiKeyInput = byId('cfg-pt-apikey').value.trim()
+        if (apiKeyInput) ptPayload.apiKey = apiKeyInput
+        else {
+          var clearKey = byId('cfg-pt-clear-key')
+          if (clearKey && clearKey.checked) ptPayload.clearApiKey = true
+        }
+        payload.passthrough = ptPayload
+      }
+      var saved = await api('/api/config', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload)
+      })
+      renderConfig(saved)
+      byId('cfg-status').textContent = 'Saved at ' + new Date().toLocaleTimeString()
+      loadOverview().catch(function () {})
+      loadDoctor().catch(function () {})
+    } catch (error) {
+      byId('cfg-status').textContent = ''
+      byId('cfg-error').textContent = error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  function renderDoctor(d) {
+    var checks = d.checks || []
+    var container = byId('doctor')
+    var html = checks.map(function (check) {
+      var status = check.status || 'warn'
+      return '<div class="check">' +
+        '<span class="badge ' + esc(status) + '">' + esc(status) + '</span>' +
+        '<div class="check-body">' +
+        '<div class="check-title">' + esc(check.label || check.id) + '</div>' +
+        '<div class="check-msg">' + esc(check.message || '') + '</div>' +
+        (check.hint ? '<div class="check-hint">' + esc(check.hint) + '</div>' : '') +
+        '</div></div>'
+    }).join('')
+    container.innerHTML = html || '<div class="muted">No checks returned.</div>'
+  }
+
+  async function loadDoctor() {
+    var d = await api('/api/doctor')
+    renderDoctor(d)
+    if (state.tab === 'doctor') setConn(d.ok ? 'ok' : 'err', d.ok ? 'diagnostics ok' : 'diagnostics failed')
+  }
+
+  function setPlayMeta(meta) {
+    var hasMeta = meta && (meta.finish_reason || meta.usage || (meta.tool_calls && meta.tool_calls.length))
+    byId('play-details').classList.toggle('hidden', !hasMeta)
+    byId('play-meta').textContent = hasMeta ? JSON.stringify(meta, null, 2) : ''
+  }
+
+  async function runPlayground() {
+    var model = byId('play-model').value.trim()
+    var message = byId('play-message').value
+    var system = byId('play-system').value.trim()
+    var stream = byId('play-stream').checked
+    var tempRaw = byId('play-temp').value.trim()
+    var maxRaw = byId('play-maxtok').value.trim()
+    var output = byId('play-output')
+    var status = byId('play-status')
+
+    if (!model) { status.textContent = 'Model is required.'; return }
+    if (!message.trim()) { status.textContent = 'Message is required.'; return }
+
+    var messages = []
+    if (system) messages.push({ role: 'system', content: system })
+    messages.push({ role: 'user', content: message })
+    var payload = { model: model, messages: messages, stream: stream }
+    if (tempRaw !== '') {
+      var temp = Number(tempRaw)
+      if (isFinite(temp)) payload.temperature = temp
+    }
+    if (maxRaw !== '') {
+      var maxTokens = Number(maxRaw)
+      if (isFinite(maxTokens) && maxTokens > 0) payload.max_tokens = Math.floor(maxTokens)
+    }
+
+    output.textContent = ''
+    setPlayMeta(null)
+    status.textContent = 'Sending...'
+    byId('play-form').querySelector('button[type="submit"]').disabled = true
+
+    try {
+      var response = await fetch('/v1/chat/completions', {
+        method: 'POST',
+        headers: authHeaders({ 'content-type': 'application/json' }),
+        body: JSON.stringify(payload)
+      })
+      if (response.status === 401) {
+        showAuth(true)
+        throw new Error('Unauthorized - enter the proxy bearer token.')
+      }
+      showAuth(false)
+      if (!response.ok) {
+        var errText = await response.text()
+        var errMessage = errText
+        try {
+          var parsedErr = JSON.parse(errText)
+          errMessage = parsedErr && parsedErr.error && parsedErr.error.message ? parsedErr.error.message : errText
+        } catch (e) {}
+        throw new Error('HTTP ' + response.status + ': ' + errMessage)
+      }
+
+      if (stream && response.body) {
+        var reader = response.body.getReader()
+        var decoder = new TextDecoder()
+        var buffer = ''
+        var text = ''
+        var meta = { finish_reason: null, usage: null, tool_calls: [] }
+        while (true) {
+          var chunk = await reader.read()
+          if (chunk.done) break
+          buffer += decoder.decode(chunk.value, { stream: true })
+          var lines = buffer.split('\n')
+          buffer = lines.pop()
+          for (var i = 0; i < lines.length; i++) {
+            var line = lines[i].trim()
+            if (!line || line.indexOf('data:') !== 0) continue
+            var data = line.slice(5).trim()
+            if (!data || data === '[DONE]') continue
+            var event = null
+            try { event = JSON.parse(data) } catch (e) { continue }
+            if (event.usage) meta.usage = event.usage
+            if (event.error) throw new Error(event.error.message || 'upstream stream error')
+            var choice = event.choices && event.choices[0]
+            if (!choice) continue
+            if (choice.finish_reason) meta.finish_reason = choice.finish_reason
+            var delta = choice.delta || {}
+            if (typeof delta.content === 'string' && delta.content.length > 0) {
+              text += delta.content
+              output.textContent = text
+            }
+            if (Array.isArray(delta.tool_calls)) {
+              meta.tool_calls = meta.tool_calls.concat(delta.tool_calls)
+            }
+          }
+        }
+        if (!text && meta.tool_calls.length === 0) output.textContent = '(empty response)'
+        setPlayMeta(meta)
+      } else {
+        var json = await response.json()
+        var first = json.choices && json.choices[0]
+        var assistant = first && first.message ? first.message : {}
+        output.textContent = typeof assistant.content === 'string' ? assistant.content : JSON.stringify(assistant.content || '', null, 2)
+        setPlayMeta({
+          finish_reason: first ? first.finish_reason : null,
+          usage: json.usage || null,
+          tool_calls: assistant.tool_calls || []
+        })
+      }
+      status.textContent = 'Done'
+      loadRequests().catch(function () {})
+    } catch (error) {
+      status.textContent = ''
+      var messageText = error instanceof Error ? error.message : String(error)
+      output.textContent = (output.textContent ? output.textContent + '\n\n' : '') + 'Error: ' + messageText
+      setConn('err', 'request failed')
+    } finally {
+      byId('play-form').querySelector('button[type="submit"]').disabled = false
+    }
+  }
+
+  function selectTab(name) {
+    state.tab = name
+    Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (tab) {
+      tab.classList.toggle('active', tab.getAttribute('data-tab') === name)
+    })
+    Array.prototype.forEach.call(document.querySelectorAll('.panel'), function (panel) {
+      panel.classList.toggle('active', panel.id === 'panel-' + name)
+    })
+  }
+
+  async function refreshAll() {
+    setConn('loading', 'loading')
+    try {
+      await loadOverview()
+      var tasks = [loadModels(), loadRequests(), loadClients(), loadDoctor()]
+      if (state.tab !== 'settings') tasks.push(loadConfigData())
+      await Promise.all(tasks)
+      setConn('ok', 'connected')
+    } catch (error) {
+      var message = error instanceof Error ? error.message : String(error)
+      if (message.indexOf('Unauthorized') >= 0) {
+        byId('autherr').textContent = 'Token required'
+      } else {
+        setConn('err', 'error')
+        byId('autherr').textContent = message
+      }
+    }
+  }
+
+  byId('unlock').addEventListener('click', function () {
+    state.token = byId('token').value.trim()
+    try {
+      if (state.token) sessionStorage.setItem('olpToken', state.token)
+      else sessionStorage.removeItem('olpToken')
+    } catch (e) {}
+    byId('autherr').textContent = ''
+    refreshAll()
+  })
+
+  byId('token').addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      byId('unlock').click()
+    }
+  })
+
+  byId('refresh').addEventListener('click', function () { refreshAll() })
+  byId('requests-refresh').addEventListener('click', function () {
+    loadRequests().catch(function () {})
+  })
+  byId('doctor-refresh').addEventListener('click', function () {
+    loadDoctor().catch(function () {})
+  })
+
+  Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (tab) {
+    tab.addEventListener('click', function () {
+      var name = tab.getAttribute('data-tab')
+      selectTab(name)
+      if (name === 'requests') loadRequests().catch(function () {})
+      if (name === 'clients' && state.clients.length === 0) loadClients().catch(function () {})
+      if (name === 'doctor') loadDoctor().catch(function () {})
+      if (name === 'models') loadModels().catch(function () {})
+      if (name === 'settings') loadConfigData().catch(function (error) {
+        byId('cfg-error').textContent = error instanceof Error ? error.message : String(error)
+      })
+    })
+  })
+
+  byId('cfg-save').addEventListener('click', function () { saveConfig() })
+  byId('rd-close').addEventListener('click', function () {
+    byId('request-detail').classList.add('hidden')
+    state.detailId = null
+  })
+
+  byId('play-form').addEventListener('submit', function (event) {
+    event.preventDefault()
+    runPlayground()
+  })
+
+  byId('play-clear').addEventListener('click', function () {
+    byId('play-output').textContent = ''
+    byId('play-status').textContent = ''
+    setPlayMeta(null)
+  })
+
+  setInterval(function () {
+    if (document.hidden) return
+    if (state.tab === 'requests' && state.overview) loadRequests().catch(function () {})
+  }, 4000)
+
+  if (state.token) byId('token').value = state.token
+  refreshAll()
+})()
+</script>
+</body>
+</html>`;
+
 // index.js
 var STATE_KEY = "__opencodeOpenAIProxyState";
 var BRIDGE_SCRIPT_PATH = fileURLToPath(new URL("./mcp-tool-bridge.js", import.meta.url));
@@ -1432,6 +2670,20 @@ function getState() {
     globalThis[STATE_KEY] = { started: false };
   }
   return globalThis[STATE_KEY];
+}
+function readProxyVersion() {
+  for (const relative of ["./package.json", "../package.json"]) {
+    try {
+      return JSON.parse(readFileSync(new URL(relative, import.meta.url), "utf8")).version ?? "unknown";
+    } catch {
+    }
+  }
+  return "unknown";
+}
+var PROXY_VERSION = readProxyVersion();
+function isLoopbackHost(hostname) {
+  const normalizedHost = String(hostname ?? "").replace(/^\[|\]$/g, "");
+  return normalizedHost === "localhost" || normalizedHost === "::1" || normalizedHost.startsWith("127.") || normalizedHost.startsWith("::ffff:127.");
 }
 var DEFAULTS = Object.freeze({
   requestTimeoutMs: 12e4,
@@ -1458,8 +2710,8 @@ var ProxyError = class extends Error {
     this.code = code;
   }
 };
-function integerEnv(name, fallback, { min = 0, max = Number.MAX_SAFE_INTEGER } = {}) {
-  const raw = process.env[name];
+function integerEnv(name, fallback, { min = 0, max = Number.MAX_SAFE_INTEGER } = {}, env = process.env) {
+  const raw = env[name];
   if (raw === void 0 || raw.trim() === "") return fallback;
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || value < min || value > max) {
@@ -1467,8 +2719,8 @@ function integerEnv(name, fallback, { min = 0, max = Number.MAX_SAFE_INTEGER } =
   }
   return value;
 }
-function jsonArrayEnv(name) {
-  const raw = process.env[name];
+function jsonArrayEnv(name, env = process.env) {
+  const raw = env[name];
   if (!raw?.trim()) return [];
   try {
     const value = JSON.parse(raw);
@@ -1478,8 +2730,8 @@ function jsonArrayEnv(name) {
     throw new ProxyError(`${name} must be a JSON array of non-empty strings.`, 500, "invalid_config");
   }
 }
-function objectEnv(name) {
-  const raw = process.env[name];
+function objectEnv(name, env = process.env) {
+  const raw = env[name];
   if (!raw?.trim()) return {};
   try {
     const value = JSON.parse(raw);
@@ -1489,46 +2741,299 @@ function objectEnv(name) {
     throw new ProxyError(`${name} must be a JSON object.`, 500, "invalid_config");
   }
 }
-function booleanEnv(name, fallback = false) {
-  const raw = process.env[name];
+function booleanEnv(name, fallback = false, env = process.env) {
+  const raw = env[name];
   if (raw === void 0 || raw.trim() === "") return fallback;
   if (raw === "true") return true;
   if (raw === "false") return false;
   throw new ProxyError(`${name} must be 'true' or 'false'.`, 500, "invalid_config");
 }
-function jsonArrayEnvDefault(name, fallback) {
-  return process.env[name]?.trim() ? jsonArrayEnv(name) : [...fallback];
+function snapshotConfigEnv(env = process.env) {
+  const snapshot = {};
+  for (const [name, value] of Object.entries(env)) {
+    if ((name.startsWith("OPENCODE_LLM_PROXY_") || name === "HOME" || name === "USERPROFILE") && value !== void 0) {
+      snapshot[name] = value;
+    }
+  }
+  return snapshot;
 }
-function loadConfig() {
-  const legacyToken = process.env.OPENCODE_LLM_PROXY_TOKEN?.trim();
-  const configuredOrigin = process.env.OPENCODE_LLM_PROXY_CORS_ORIGIN?.trim();
-  const origins = jsonArrayEnv("OPENCODE_LLM_PROXY_CORS_ORIGINS");
-  if (configuredOrigin) origins.push(configuredOrigin);
-  const maxRequestBytes = integerEnv("OPENCODE_LLM_PROXY_MAX_REQUEST_BYTES", DEFAULTS.maxRequestBytes, { min: 1, max: 100 * 1024 * 1024 });
+var CONFIG_FILE_SECTIONS = {
+  server: /* @__PURE__ */ new Set(["host", "port"]),
+  limits: /* @__PURE__ */ new Set([
+    "requestTimeoutMs",
+    "idleTimeoutSeconds",
+    "maxRequestBytes",
+    "maxConcurrentRequests",
+    "maxQueuedRequests",
+    "bridgeAcquireTimeoutMs",
+    "bridgeMaxQueue",
+    "deleteTimeoutMs",
+    "keepSessions"
+  ]),
+  cors: /* @__PURE__ */ new Set(["origins", "allowPrivateNetwork"]),
+  metrics: /* @__PURE__ */ new Set(["enabled"]),
+  remoteMedia: /* @__PURE__ */ new Set(["enabled", "allowedSchemes", "maxBytes", "maxItems", "maxTotalItems", "maxRedirects", "timeoutMs"]),
+  passthrough: /* @__PURE__ */ new Set(["baseUrl", "prefix", "unprefixed", "apiKey", "authHeader"])
+};
+var CONFIG_FILE_KEYS = /* @__PURE__ */ new Set(["$schema", "server", "tokens", "limits", "cors", "aliases", "metrics", "remoteMedia", "passthrough"]);
+function homeFromEnv(env) {
+  return env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
+}
+function unifiedConfigPath(env = process.env) {
+  return env.OPENCODE_LLM_PROXY_CONFIG?.trim() || join(homeFromEnv(env), ".config", "opencode", "llm-proxy.json");
+}
+function defaultPassthroughConfigPath(env = process.env) {
+  return env.OPENCODE_LLM_PROXY_PASSTHROUGH_CONFIG?.trim() || join(homeFromEnv(env), ".config", "opencode", "llm-proxy-passthrough.json");
+}
+function configSection(value, name) {
+  if (value === void 0) return {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new ProxyError(`${name} must be a JSON object.`, 500, "invalid_config");
+  }
+  return value;
+}
+function checkConfigKeys(section, name) {
+  const allowed = CONFIG_FILE_SECTIONS[name];
+  if (!allowed) return;
+  for (const key of Object.keys(section)) {
+    if (!allowed.has(key)) throw new ProxyError(`Unknown config field '${name}.${key}'.`, 500, "invalid_config");
+  }
+}
+function configInt(value, name, fallback, min, max) {
+  if (value === void 0) return fallback;
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new ProxyError(`${name} must be an integer between ${min} and ${max}.`, 500, "invalid_config");
+  }
+  return value;
+}
+function configOptionalInt(value, name, min, max) {
+  if (value === void 0) return void 0;
+  return configInt(value, name, 0, min, max);
+}
+function configBool(value, name, fallback = false) {
+  if (value === void 0) return fallback;
+  if (typeof value !== "boolean") throw new ProxyError(`${name} must be true or false.`, 500, "invalid_config");
+  return value;
+}
+function configString(value, name, fallback) {
+  if (value === void 0) return fallback;
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new ProxyError(`${name} must be a non-empty string.`, 500, "invalid_config");
+  }
+  return value.trim();
+}
+function configStringList(value, name, fallback) {
+  if (value === void 0) return [...fallback];
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string" || !entry.trim())) {
+    throw new ProxyError(`${name} must be an array of non-empty strings.`, 500, "invalid_config");
+  }
+  return value.map((entry) => entry.trim());
+}
+function parsePassthroughObject(parsed) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { config: null, error: "passthrough must be a JSON object" };
+  }
+  if (typeof parsed.baseUrl !== "string" || parsed.baseUrl.trim() === "") return { config: null, error: "baseUrl is required" };
+  let url;
+  try {
+    url = new URL(parsed.baseUrl);
+  } catch {
+    return { config: null, error: "baseUrl must be a valid URL" };
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return { config: null, error: "baseUrl must use http or https" };
+  const prefix = typeof parsed.prefix === "string" ? parsed.prefix : "";
+  const unprefixed = parsed.unprefixed === true;
+  if (!prefix && !unprefixed) return { config: null, error: "prefix or unprefixed must be set" };
+  const apiKey = typeof parsed.apiKey === "string" && parsed.apiKey.trim() !== "" ? parsed.apiKey : void 0;
+  const authHeader = typeof parsed.authHeader === "string" && parsed.authHeader.trim() !== "" ? parsed.authHeader.trim().toLowerCase() : "authorization";
+  if (RESERVED_AUTH_HEADERS.has(authHeader)) return { config: null, error: "authHeader cannot be a reserved framing or hop-by-hop header" };
+  try {
+    new Headers({ [authHeader]: apiKey ?? "probe" });
+  } catch {
+    return { config: null, error: "apiKey or authHeader is not a valid HTTP header" };
+  }
   return {
-    tokens: [...new Set([legacyToken, ...jsonArrayEnv("OPENCODE_LLM_PROXY_TOKENS")].filter(Boolean))],
+    config: {
+      prefix,
+      baseUrl: parsed.baseUrl.replace(/\/+$/, ""),
+      unprefixed,
+      apiKey,
+      authHeader
+    },
+    error: null
+  };
+}
+function normalizeConfigFile(doc) {
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+    throw new ProxyError("Config file must be a JSON object.", 500, "invalid_config");
+  }
+  for (const key of Object.keys(doc)) {
+    if (!CONFIG_FILE_KEYS.has(key)) throw new ProxyError(`Unknown config field '${key}'.`, 500, "invalid_config");
+  }
+  const server = configSection(doc.server, "server");
+  checkConfigKeys(server, "server");
+  const host = configString(server.host, "server.host", "127.0.0.1");
+  if (host.includes("/") || /\s/.test(host)) throw new ProxyError("server.host must be a hostname or IP address.", 500, "invalid_config");
+  const port = configInt(server.port, "server.port", 4010, 1, 65535);
+  let tokens = [];
+  if (doc.tokens !== void 0) {
+    if (!Array.isArray(doc.tokens) || doc.tokens.some((token) => typeof token !== "string" || !token.trim())) {
+      throw new ProxyError("tokens must be an array of non-empty strings.", 500, "invalid_config");
+    }
+    tokens = [...new Set(doc.tokens.map((token) => token.trim()))];
+  }
+  const limits = configSection(doc.limits, "limits");
+  checkConfigKeys(limits, "limits");
+  const normalizedLimits = {
+    requestTimeoutMs: configInt(limits.requestTimeoutMs, "limits.requestTimeoutMs", DEFAULTS.requestTimeoutMs, 1, 36e5),
+    idleTimeoutSeconds: configOptionalInt(limits.idleTimeoutSeconds, "limits.idleTimeoutSeconds", 0, BUN_MAX_IDLE_TIMEOUT_SECONDS),
+    maxRequestBytes: configInt(limits.maxRequestBytes, "limits.maxRequestBytes", DEFAULTS.maxRequestBytes, 1, 100 * 1024 * 1024),
+    maxConcurrentRequests: configInt(limits.maxConcurrentRequests, "limits.maxConcurrentRequests", DEFAULTS.maxConcurrentRequests, 1, 1e3),
+    maxQueuedRequests: configInt(limits.maxQueuedRequests, "limits.maxQueuedRequests", DEFAULTS.maxQueuedRequests, 0, 1e4),
+    bridgeAcquireTimeoutMs: configInt(limits.bridgeAcquireTimeoutMs, "limits.bridgeAcquireTimeoutMs", DEFAULTS.bridgeAcquireTimeoutMs, 1, 36e5),
+    bridgeMaxQueue: configInt(limits.bridgeMaxQueue, "limits.bridgeMaxQueue", DEFAULTS.bridgeMaxQueue, 0, 1e4),
+    deleteTimeoutMs: configInt(limits.deleteTimeoutMs, "limits.deleteTimeoutMs", 5e3, 100, 6e4),
+    keepSessions: configBool(limits.keepSessions, "limits.keepSessions", false)
+  };
+  const cors = configSection(doc.cors, "cors");
+  checkConfigKeys(cors, "cors");
+  const corsOrigins = configStringList(cors.origins, "cors.origins", []);
+  const allowPrivateNetwork = configBool(cors.allowPrivateNetwork, "cors.allowPrivateNetwork", false);
+  let aliases = {};
+  if (doc.aliases !== void 0) {
+    const issues = validateModelAliases(doc.aliases);
+    if (issues.length > 0) throw new ProxyError(`aliases: ${issues.join("; ")}`, 500, "invalid_config");
+    aliases = { ...doc.aliases };
+  }
+  const metrics = configSection(doc.metrics, "metrics");
+  checkConfigKeys(metrics, "metrics");
+  const metricsEnabled = configBool(metrics.enabled, "metrics.enabled", false);
+  const remote = configSection(doc.remoteMedia, "remoteMedia");
+  checkConfigKeys(remote, "remoteMedia");
+  const remoteMedia = {
+    enabled: configBool(remote.enabled, "remoteMedia.enabled", false),
+    allowedSchemes: configStringList(remote.allowedSchemes, "remoteMedia.allowedSchemes", ["https"]),
+    maxBytes: configInt(remote.maxBytes, "remoteMedia.maxBytes", 1024 * 1024, 1, 100 * 1024 * 1024),
+    maxItems: configInt(remote.maxItems, "remoteMedia.maxItems", 4, 0, 1e4),
+    maxTotalItems: configInt(remote.maxTotalItems, "remoteMedia.maxTotalItems", 64, 1, 1e4),
+    maxRedirects: configInt(remote.maxRedirects, "remoteMedia.maxRedirects", 3, 0, 100),
+    timeoutMs: configInt(remote.timeoutMs, "remoteMedia.timeoutMs", 1e4, 1, 36e5)
+  };
+  let passthrough = null;
+  const passthroughDefined = Object.hasOwn(doc, "passthrough");
+  if (passthroughDefined && doc.passthrough !== null) {
+    const section = configSection(doc.passthrough, "passthrough");
+    checkConfigKeys(section, "passthrough");
+    const parsed = parsePassthroughObject(section);
+    if (parsed.error) throw new ProxyError(`passthrough: ${parsed.error}`, 500, "invalid_config");
+    passthrough = parsed.config;
+  }
+  return {
+    server: { host, port },
+    tokens,
+    limits: normalizedLimits,
+    corsOrigins,
+    allowPrivateNetwork,
+    aliases,
+    metricsEnabled,
+    remoteMedia,
+    passthroughDefined,
+    passthrough
+  };
+}
+var unifiedConfigCache = null;
+function inspectUnifiedConfigFile(env = process.env) {
+  const path = unifiedConfigPath(env);
+  let stat;
+  try {
+    stat = statSync(path);
+  } catch (error2) {
+    if (error2?.code === "ENOENT") {
+      const missing = { path, exists: false, mtimeMs: null, size: 0, ino: null, raw: null, fileConfig: null, error: null };
+      unifiedConfigCache = missing;
+      return missing;
+    }
+    return {
+      path,
+      exists: true,
+      mtimeMs: null,
+      size: 0,
+      ino: null,
+      raw: null,
+      fileConfig: null,
+      error: `Cannot read config file: ${error2 instanceof Error ? error2.message : String(error2)}`
+    };
+  }
+  if (unifiedConfigCache && unifiedConfigCache.exists && unifiedConfigCache.path === path && unifiedConfigCache.mtimeMs === stat.mtimeMs && unifiedConfigCache.size === stat.size && unifiedConfigCache.ino === stat.ino) {
+    return unifiedConfigCache;
+  }
+  let raw = null;
+  let fileConfig;
+  let error = null;
+  try {
+    raw = readFileSync(path, "utf8");
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (parseError) {
+      throw new ProxyError(`Invalid JSON: ${parseError instanceof Error ? parseError.message : String(parseError)}`, 500, "invalid_config");
+    }
+    fileConfig = normalizeConfigFile(parsed);
+  } catch (readError) {
+    error = readError instanceof Error ? readError.message : String(readError);
+    fileConfig = null;
+  }
+  unifiedConfigCache = { path, exists: true, mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino, raw, fileConfig, error };
+  return unifiedConfigCache;
+}
+function loadConfig(env = process.env) {
+  const fileInfo = inspectUnifiedConfigFile(env);
+  const file = fileInfo.fileConfig;
+  const legacyToken = env.OPENCODE_LLM_PROXY_TOKEN?.trim();
+  const configuredOrigin = env.OPENCODE_LLM_PROXY_CORS_ORIGIN?.trim();
+  const envOriginsSet = Boolean(env.OPENCODE_LLM_PROXY_CORS_ORIGINS?.trim()) || Boolean(configuredOrigin);
+  const origins = envOriginsSet ? jsonArrayEnv("OPENCODE_LLM_PROXY_CORS_ORIGINS", env) : [...file?.corsOrigins ?? []];
+  if (configuredOrigin) origins.push(configuredOrigin);
+  const flagEnvOr = (name, fallback) => {
+    const raw = env[name];
+    if (raw === void 0) return fallback;
+    return raw === "true";
+  };
+  const serverHost = env.OPENCODE_LLM_PROXY_HOST?.trim() || file?.server.host || "127.0.0.1";
+  const serverPort = env.OPENCODE_LLM_PROXY_PORT?.trim() ? integerEnv("OPENCODE_LLM_PROXY_PORT", 4010, { min: 1, max: 65535 }, env) : file?.server.port ?? 4010;
+  const maxRequestBytes = integerEnv(
+    "OPENCODE_LLM_PROXY_MAX_REQUEST_BYTES",
+    file?.limits.maxRequestBytes ?? DEFAULTS.maxRequestBytes,
+    { min: 1, max: 100 * 1024 * 1024 },
+    env
+  );
+  const idleTimeoutSeconds = env.OPENCODE_LLM_PROXY_IDLE_TIMEOUT_SECONDS?.trim() ? integerEnv("OPENCODE_LLM_PROXY_IDLE_TIMEOUT_SECONDS", 0, { min: 0, max: BUN_MAX_IDLE_TIMEOUT_SECONDS }, env) : file?.limits.idleTimeoutSeconds;
+  return {
+    server: { host: serverHost, port: serverPort },
+    tokens: [...new Set([legacyToken, ...jsonArrayEnv("OPENCODE_LLM_PROXY_TOKENS", env), ...file?.tokens ?? []].filter(Boolean))],
     corsOrigins: [...new Set(origins)],
-    allowPrivateNetwork: process.env.OPENCODE_LLM_PROXY_ALLOW_PRIVATE_NETWORK === "true",
-    requestTimeoutMs: integerEnv("OPENCODE_LLM_PROXY_REQUEST_TIMEOUT_MS", DEFAULTS.requestTimeoutMs, { min: 1, max: 36e5 }),
-    idleTimeoutSeconds: process.env.OPENCODE_LLM_PROXY_IDLE_TIMEOUT_SECONDS?.trim() ? integerEnv("OPENCODE_LLM_PROXY_IDLE_TIMEOUT_SECONDS", 0, { min: 0, max: BUN_MAX_IDLE_TIMEOUT_SECONDS }) : void 0,
+    allowPrivateNetwork: flagEnvOr("OPENCODE_LLM_PROXY_ALLOW_PRIVATE_NETWORK", file?.allowPrivateNetwork ?? false),
+    requestTimeoutMs: integerEnv("OPENCODE_LLM_PROXY_REQUEST_TIMEOUT_MS", file?.limits.requestTimeoutMs ?? DEFAULTS.requestTimeoutMs, { min: 1, max: 36e5 }, env),
+    idleTimeoutSeconds,
     maxRequestBytes,
-    maxConcurrentRequests: integerEnv("OPENCODE_LLM_PROXY_MAX_CONCURRENT_REQUESTS", DEFAULTS.maxConcurrentRequests, { min: 1, max: 1e3 }),
-    maxQueuedRequests: integerEnv("OPENCODE_LLM_PROXY_MAX_QUEUED_REQUESTS", DEFAULTS.maxQueuedRequests, { min: 0, max: 1e4 }),
-    bridgeAcquireTimeoutMs: integerEnv("OPENCODE_LLM_PROXY_TOOL_BRIDGE_ACQUIRE_TIMEOUT_MS", DEFAULTS.bridgeAcquireTimeoutMs, { min: 1, max: 36e5 }),
-    bridgeMaxQueue: integerEnv("OPENCODE_LLM_PROXY_TOOL_BRIDGE_MAX_QUEUE", DEFAULTS.bridgeMaxQueue, { min: 0, max: 1e4 }),
-    keepSessions: process.env.OPENCODE_LLM_PROXY_KEEP_SESSIONS === "true",
-    aliases: objectEnv("OPENCODE_LLM_PROXY_MODEL_ALIASES"),
-    metricsEnabled: booleanEnv("OPENCODE_LLM_PROXY_METRICS_ENABLED"),
+    maxConcurrentRequests: integerEnv("OPENCODE_LLM_PROXY_MAX_CONCURRENT_REQUESTS", file?.limits.maxConcurrentRequests ?? DEFAULTS.maxConcurrentRequests, { min: 1, max: 1e3 }, env),
+    maxQueuedRequests: integerEnv("OPENCODE_LLM_PROXY_MAX_QUEUED_REQUESTS", file?.limits.maxQueuedRequests ?? DEFAULTS.maxQueuedRequests, { min: 0, max: 1e4 }, env),
+    bridgeAcquireTimeoutMs: integerEnv("OPENCODE_LLM_PROXY_TOOL_BRIDGE_ACQUIRE_TIMEOUT_MS", file?.limits.bridgeAcquireTimeoutMs ?? DEFAULTS.bridgeAcquireTimeoutMs, { min: 1, max: 36e5 }, env),
+    bridgeMaxQueue: integerEnv("OPENCODE_LLM_PROXY_TOOL_BRIDGE_MAX_QUEUE", file?.limits.bridgeMaxQueue ?? DEFAULTS.bridgeMaxQueue, { min: 0, max: 1e4 }, env),
+    deleteTimeoutMs: integerEnv("OPENCODE_LLM_PROXY_DELETE_TIMEOUT_MS", file?.limits.deleteTimeoutMs ?? 5e3, { min: 100, max: 6e4 }, env),
+    keepSessions: flagEnvOr("OPENCODE_LLM_PROXY_KEEP_SESSIONS", file?.limits.keepSessions ?? false),
+    aliases: env.OPENCODE_LLM_PROXY_MODEL_ALIASES?.trim() ? objectEnv("OPENCODE_LLM_PROXY_MODEL_ALIASES", env) : file?.aliases ?? {},
+    metricsEnabled: booleanEnv("OPENCODE_LLM_PROXY_METRICS_ENABLED", file?.metricsEnabled ?? false, env),
     remoteMedia: {
-      enabled: booleanEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_ENABLED"),
-      allowedSchemes: jsonArrayEnvDefault("OPENCODE_LLM_PROXY_REMOTE_MEDIA_ALLOWED_SCHEMES", ["https"]),
+      enabled: booleanEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_ENABLED", file?.remoteMedia.enabled ?? false, env),
+      allowedSchemes: env.OPENCODE_LLM_PROXY_REMOTE_MEDIA_ALLOWED_SCHEMES?.trim() ? jsonArrayEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_ALLOWED_SCHEMES", env) : [...file?.remoteMedia.allowedSchemes ?? ["https"]],
       // Keep the media download budget independent: raising the JSON body cap
       // must not silently raise how much the proxy will fetch from remote URLs.
-      maxBytes: integerEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_BYTES", 1024 * 1024, { min: 1, max: 100 * 1024 * 1024 }),
-      maxItems: integerEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_ITEMS", 4, { min: 0, max: 1e4 }),
-      maxTotalItems: integerEnv("OPENCODE_LLM_PROXY_MAX_MEDIA_ITEMS", 64, { min: 1, max: 1e4 }),
-      maxRedirects: integerEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_REDIRECTS", 3, { min: 0, max: 100 }),
-      timeoutMs: integerEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_TIMEOUT_MS", 1e4, { min: 1, max: 36e5 })
+      maxBytes: integerEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_BYTES", file?.remoteMedia.maxBytes ?? 1024 * 1024, { min: 1, max: 100 * 1024 * 1024 }, env),
+      maxItems: integerEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_ITEMS", file?.remoteMedia.maxItems ?? 4, { min: 0, max: 1e4 }, env),
+      maxTotalItems: integerEnv("OPENCODE_LLM_PROXY_MAX_MEDIA_ITEMS", file?.remoteMedia.maxTotalItems ?? 64, { min: 1, max: 1e4 }, env),
+      maxRedirects: integerEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_REDIRECTS", file?.remoteMedia.maxRedirects ?? 3, { min: 0, max: 100 }, env),
+      timeoutMs: integerEnv("OPENCODE_LLM_PROXY_REMOTE_MEDIA_TIMEOUT_MS", file?.remoteMedia.timeoutMs ?? 1e4, { min: 1, max: 36e5 }, env)
     }
   };
 }
@@ -1548,34 +3053,177 @@ var RESERVED_AUTH_HEADERS = /* @__PURE__ */ new Set([
   "content-length",
   "content-type"
 ]);
-function loadPassthroughConfig() {
-  const path = process.env.OPENCODE_LLM_PROXY_PASSTHROUGH_CONFIG ?? join(homedir(), ".config", "opencode", "llm-proxy-passthrough.json");
-  try {
-    const parsed = JSON.parse(readFileSync(path, "utf8"));
-    if (typeof parsed?.baseUrl !== "string" || parsed.baseUrl.trim() === "") return null;
-    const url = new URL(parsed.baseUrl);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    const prefix = typeof parsed.prefix === "string" ? parsed.prefix : "";
-    const unprefixed = parsed.unprefixed === true;
-    if (!prefix && !unprefixed) return null;
-    const apiKey = typeof parsed.apiKey === "string" && parsed.apiKey.trim() !== "" ? parsed.apiKey : void 0;
-    const authHeader = typeof parsed.authHeader === "string" && parsed.authHeader.trim() !== "" ? parsed.authHeader.trim().toLowerCase() : "authorization";
-    if (RESERVED_AUTH_HEADERS.has(authHeader)) return null;
-    try {
-      new Headers({ [authHeader]: apiKey ?? "probe" });
-    } catch {
-      return null;
-    }
+function inspectPassthroughConfig(env = process.env) {
+  const explicitPath = env.OPENCODE_LLM_PROXY_PASSTHROUGH_CONFIG?.trim();
+  const unified = inspectUnifiedConfigFile(env);
+  if (!explicitPath && unified.fileConfig?.passthroughDefined) {
     return {
-      prefix,
-      baseUrl: parsed.baseUrl.replace(/\/+$/, ""),
-      unprefixed,
-      apiKey,
-      authHeader
+      path: unified.path,
+      exists: true,
+      source: "unified",
+      config: unified.fileConfig.passthrough,
+      error: null
     };
+  }
+  const path = explicitPath || defaultPassthroughConfigPath(env);
+  const source = explicitPath ? "env" : "file";
+  let raw;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return { path, exists: false, source, config: null, error: null };
+    return {
+      path,
+      exists: true,
+      source,
+      config: null,
+      error: `Cannot read passthrough config: ${error instanceof Error ? error.message : String(error)}`
+    };
+  }
+  const fail2 = (error) => ({ path, exists: true, source, config: null, error });
+  try {
+    const parsed = JSON.parse(raw);
+    const result = parsePassthroughObject(parsed);
+    if (result.error) return fail2(result.error);
+    return { path, exists: true, source, error: null, config: result.config };
+  } catch (error) {
+    return fail2(`Invalid JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+function upstreamUrlHasHiddenParts(value) {
+  if (!value) return false;
+  try {
+    const url = new URL(value);
+    return Boolean(url.username || url.password || url.search || url.hash);
+  } catch {
+    return false;
+  }
+}
+function redactUpstreamUrl(value) {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    url.username = "";
+    url.password = "";
+    url.search = "";
+    url.hash = "";
+    return url.toString().replace(/\/+$/, "");
   } catch {
     return null;
   }
+}
+function editableUpstreamUrl(value) {
+  if (!value) return { value: null, redacted: false };
+  if (!upstreamUrlHasHiddenParts(value)) return { value, redacted: false };
+  return { value: redactUpstreamUrl(value), redacted: true };
+}
+function describePassthrough(info) {
+  const config = info.config;
+  return {
+    path: info.path,
+    source: info.source ?? "file",
+    exists: info.exists,
+    enabled: Boolean(config),
+    error: info.error,
+    baseUrl: redactUpstreamUrl(config?.baseUrl),
+    prefix: config?.prefix ?? "",
+    unprefixed: config?.unprefixed ?? false,
+    authHeader: config?.authHeader ?? null,
+    apiKeyConfigured: Boolean(config?.apiKey)
+  };
+}
+function validateModelAliases(aliases) {
+  if (!isPlainObject(aliases)) return ["aliases must be a JSON object"];
+  const issues = [];
+  for (const [name, value] of Object.entries(aliases)) {
+    if (typeof value === "string") {
+      if (!value.trim()) issues.push(`alias '${name}' has an empty target`);
+      continue;
+    }
+    if (!Array.isArray(value) || value.length === 0 || value.some((target) => typeof target !== "string" || !target.trim())) {
+      issues.push(`alias '${name}' must be a model id or a non-empty array of model ids`);
+    }
+  }
+  return issues;
+}
+function writePrivateJsonFile(path, data) {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(data, null, 2)}
+`, { mode: 384 });
+    renameSync(tmp, path);
+  } catch (error) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+    }
+    throw error;
+  }
+}
+function readRawJsonObject(path, label = "Config file") {
+  let raw;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return {};
+    throw new ProxyError(`Cannot read ${label.toLowerCase()}: ${error instanceof Error ? error.message : String(error)}`, 400, "invalid_config");
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new ProxyError(`${label} contains invalid JSON and was not overwritten. Fix it manually or delete it first.`, 400, "invalid_config");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new ProxyError(`${label} must contain a JSON object.`, 400, "invalid_config");
+  }
+  return parsed;
+}
+function configEnvOverrides(env = process.env) {
+  const names = [
+    "OPENCODE_LLM_PROXY_HOST",
+    "OPENCODE_LLM_PROXY_PORT",
+    "OPENCODE_LLM_PROXY_TOKEN",
+    "OPENCODE_LLM_PROXY_TOKENS",
+    "OPENCODE_LLM_PROXY_CORS_ORIGINS",
+    "OPENCODE_LLM_PROXY_CORS_ORIGIN",
+    "OPENCODE_LLM_PROXY_ALLOW_PRIVATE_NETWORK",
+    "OPENCODE_LLM_PROXY_REQUEST_TIMEOUT_MS",
+    "OPENCODE_LLM_PROXY_IDLE_TIMEOUT_SECONDS",
+    "OPENCODE_LLM_PROXY_MAX_REQUEST_BYTES",
+    "OPENCODE_LLM_PROXY_MAX_CONCURRENT_REQUESTS",
+    "OPENCODE_LLM_PROXY_MAX_QUEUED_REQUESTS",
+    "OPENCODE_LLM_PROXY_TOOL_BRIDGE_ACQUIRE_TIMEOUT_MS",
+    "OPENCODE_LLM_PROXY_TOOL_BRIDGE_MAX_QUEUE",
+    "OPENCODE_LLM_PROXY_DELETE_TIMEOUT_MS",
+    "OPENCODE_LLM_PROXY_KEEP_SESSIONS",
+    "OPENCODE_LLM_PROXY_MODEL_ALIASES",
+    "OPENCODE_LLM_PROXY_METRICS_ENABLED",
+    "OPENCODE_LLM_PROXY_REMOTE_MEDIA_ENABLED",
+    "OPENCODE_LLM_PROXY_REMOTE_MEDIA_ALLOWED_SCHEMES",
+    "OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_BYTES",
+    "OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_ITEMS",
+    "OPENCODE_LLM_PROXY_MAX_MEDIA_ITEMS",
+    "OPENCODE_LLM_PROXY_REMOTE_MEDIA_MAX_REDIRECTS",
+    "OPENCODE_LLM_PROXY_REMOTE_MEDIA_TIMEOUT_MS"
+  ];
+  return names.filter((name) => env[name] !== void 0 && env[name].trim() !== "");
+}
+function configSignatureFor(fileInfo, env = process.env) {
+  let passthroughPath = env.OPENCODE_LLM_PROXY_PASSTHROUGH_CONFIG?.trim();
+  if (!passthroughPath && !fileInfo.fileConfig?.passthroughDefined) passthroughPath = defaultPassthroughConfigPath(env);
+  let passthroughSignature = "";
+  if (passthroughPath) {
+    try {
+      const stat = statSync(passthroughPath);
+      passthroughSignature = `${passthroughPath}:${stat.mtimeMs}:${stat.size}:${stat.ino}`;
+    } catch {
+      passthroughSignature = `${passthroughPath}:missing`;
+    }
+  }
+  const fileSignature = fileInfo.exists ? `${fileInfo.path}:${fileInfo.mtimeMs}:${fileInfo.size}:${fileInfo.ino ?? ""}` : `${fileInfo.path}:missing`;
+  return `${fileSignature}|${fileInfo.error ?? ""}|${passthroughSignature}`;
 }
 function applyUpstreamAuth(headers, config) {
   if (!config.apiKey) return headers;
@@ -1649,7 +3297,371 @@ function text(message, status = 200, request, config) {
     headers: commonHeaders(request, config ?? loadConfig())
   });
 }
-function unauthorized(request) {
+function dashboardResponse(request, config) {
+  return new Response(DASHBOARD_HTML, {
+    status: 200,
+    headers: {
+      ...commonHeaders(request, config),
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    }
+  });
+}
+async function readResponsePreview(response, maxChars = 2e5) {
+  if (!response.body) return { text: "", truncated: false };
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text2 = "";
+  let truncated = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (truncated || !value) continue;
+      text2 += decoder.decode(value, { stream: true });
+      if (text2.length > maxChars) {
+        text2 = text2.slice(0, maxChars);
+        truncated = true;
+        await reader.cancel("Replay preview limit reached").catch(() => {
+        });
+        break;
+      }
+    }
+    if (!truncated) text2 += decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
+  return { text: text2, truncated };
+}
+function createRequestLog(capacity = 200) {
+  const entries = [];
+  let nextId = 1;
+  return {
+    start(fields) {
+      const entry = { id: nextId++, ...fields };
+      entries.push(entry);
+      while (entries.length > capacity) entries.shift();
+      return entry;
+    },
+    get(id) {
+      const entry = entries.find((candidate) => candidate.id === id);
+      return entry ? { ...entry } : null;
+    },
+    list(limit) {
+      return entries.slice(-limit).reverse().map((entry) => {
+        const { body, responsePreview, ...summary } = entry;
+        return {
+          ...summary,
+          hasBody: Boolean(body),
+          hasResponsePreview: Boolean(responsePreview)
+        };
+      });
+    }
+  };
+}
+function createClientSnippets(origin, authRequired, models) {
+  const openaiBase = `${origin}/v1`;
+  const token = authRequired ? "<YOUR_PROXY_TOKEN>" : "unused";
+  const model = models[0]?.id ?? "github-copilot/claude-sonnet-4.6";
+  const authCurl = authRequired ? ` \\
+  -H "Authorization: Bearer ${token}"` : "";
+  const clients = [
+    {
+      id: "curl",
+      label: "cURL - OpenAI Chat Completions",
+      code: `curl ${openaiBase}/chat/completions \\
+  -H "Content-Type: application/json"${authCurl} \\
+  -d '{
+    "model": "${model}",
+    "messages": [{"role": "user", "content": "Hello!"}]
+  }'`
+    },
+    {
+      id: "openai-js",
+      label: "OpenAI SDK (JS/TS)",
+      code: `import OpenAI from "openai"
+
+const client = new OpenAI({
+  baseURL: "${openaiBase}",
+  apiKey: "${token}",
+})
+
+const response = await client.chat.completions.create({
+  model: "${model}",
+  messages: [{ role: "user", content: "Hello!" }],
+})
+console.log(response.choices[0].message.content)`
+    },
+    {
+      id: "openai-python",
+      label: "OpenAI SDK (Python)",
+      code: `from openai import OpenAI
+
+client = OpenAI(base_url="${openaiBase}", api_key="${token}")
+
+response = client.chat.completions.create(
+    model="${model}",
+    messages=[{"role": "user", "content": "Hello!"}],
+)
+print(response.choices[0].message.content)`
+    },
+    {
+      id: "anthropic-python",
+      label: "Anthropic SDK (Python)",
+      code: `import anthropic
+
+client = anthropic.Anthropic(
+    base_url="${origin}",
+    api_key="${token}",
+)
+
+message = client.messages.create(
+    model="${model}",
+    max_tokens=1024,
+    messages=[{"role": "user", "content": "Hello!"}],
+)
+print(message.content[0].text)`
+    },
+    {
+      id: "gemini-js",
+      label: "Google Generative AI SDK (JS/TS)",
+      code: `import { GoogleGenerativeAI } from "@google/generative-ai"
+
+const genAI = new GoogleGenerativeAI("${token}", {
+  baseUrl: "${origin}",
+})
+
+const model = genAI.getGenerativeModel({ model: "${model}" })
+const result = await model.generateContent("Hello!")
+console.log(result.response.text())`
+    },
+    {
+      id: "claude-code-env",
+      label: "Claude Code environment",
+      code: `export ANTHROPIC_BASE_URL="${origin}"
+export ANTHROPIC_AUTH_TOKEN="${token}"`
+    }
+  ];
+  return {
+    baseUrl: origin,
+    authRequired,
+    tokenPlaceholder: token,
+    clients
+  };
+}
+var CAPTURE_BODY_LIMIT_BYTES = 128 * 1024;
+var CAPTURE_RESPONSE_PREVIEW_CHARS = 8e3;
+var CAPTURE_STREAM_LIMIT_BYTES = 1024 * 1024;
+var CAPTURE_TOOL_CALL_LIMIT = 32;
+function requestFormatLabel(pathname) {
+  if (pathname === "/v1/chat/completions") return "OpenAI Chat";
+  if (pathname === "/v1/responses") return "OpenAI Responses";
+  if (pathname === "/v1/messages") return "Anthropic Messages";
+  if (pathname.includes("/v1beta/models/")) {
+    return pathname.includes(":streamGenerateContent") ? "Gemini (stream)" : "Gemini";
+  }
+  return null;
+}
+function extractRequestToolNames(body, format) {
+  const names = [];
+  const push = (name) => {
+    if (typeof name === "string" && name) names.push(name);
+  };
+  if (format === "OpenAI Chat" || format === "OpenAI Responses") {
+    for (const tool of Array.isArray(body.tools) ? body.tools : []) {
+      push(tool?.function?.name ?? tool?.name);
+    }
+    if (format === "OpenAI Chat" && Array.isArray(body.functions)) {
+      for (const fn of body.functions) push(fn?.name);
+    }
+  } else if (format === "Anthropic Messages") {
+    for (const tool of Array.isArray(body.tools) ? body.tools : []) push(tool?.name);
+  } else if (typeof format === "string" && format.startsWith("Gemini")) {
+    for (const toolset of Array.isArray(body.tools) ? body.tools : []) {
+      for (const declaration of Array.isArray(toolset?.functionDeclarations) ? toolset.functionDeclarations : []) {
+        push(declaration?.name);
+      }
+    }
+    for (const declaration of Array.isArray(body.functionDeclarations) ? body.functionDeclarations : []) {
+      push(declaration?.name);
+    }
+  }
+  return [...new Set(names)].slice(0, 100);
+}
+function captureRequestPayload(capture, pathname, body, rawText) {
+  const entry = capture?.entry;
+  if (!entry) return;
+  const format = requestFormatLabel(pathname);
+  if (format) entry.format = format;
+  if (body && typeof body === "object" && !Array.isArray(body)) {
+    if (typeof body.model === "string") entry.model = body.model;
+    if (body.stream === true || body.stream === "true") entry.stream = true;
+    if (Array.isArray(body.messages)) entry.messageCount = body.messages.length;
+    else if (Array.isArray(body.input)) entry.messageCount = typeof body.input === "string" ? 1 : body.input.length;
+    else if (typeof body.input === "string") entry.messageCount = 1;
+    else if (Array.isArray(body.contents)) entry.messageCount = body.contents.length;
+    const toolNames = extractRequestToolNames(body, format);
+    if (toolNames.length > 0) entry.toolNames = toolNames;
+  }
+  if (pathname.includes(":streamGenerateContent")) entry.stream = true;
+  if (entry.stream === null || entry.stream === void 0) entry.stream = false;
+  let text2 = null;
+  if (typeof rawText === "string") text2 = rawText;
+  else if (body !== void 0) {
+    try {
+      text2 = JSON.stringify(body);
+    } catch {
+      text2 = null;
+    }
+  }
+  if (text2 !== null) {
+    const size = Buffer2.byteLength(text2, "utf8");
+    entry.bodyBytes = size;
+    if (size <= CAPTURE_BODY_LIMIT_BYTES) {
+      entry.body = text2;
+    } else {
+      entry.body = null;
+      entry.bodyTruncated = true;
+    }
+  }
+}
+function normalizeCapturedToolCall(name, args) {
+  let value = args;
+  if (typeof args === "string") {
+    try {
+      value = JSON.parse(args);
+    } catch {
+      value = args;
+    }
+  }
+  if (value && typeof value === "object") {
+    try {
+      const json2 = JSON.stringify(value);
+      if (json2.length > 4e3) value = `${json2.slice(0, 4e3)}...`;
+    } catch {
+      value = String(value);
+    }
+  } else if (typeof value === "string" && value.length > 4e3) {
+    value = `${value.slice(0, 4e3)}...`;
+  }
+  return { name: String(name ?? ""), arguments: value ?? null };
+}
+function limitCapturedToolCalls(calls) {
+  const seen = /* @__PURE__ */ new Set();
+  const result = [];
+  for (const call of calls) {
+    if (!call?.name) continue;
+    const key = `${call.name}:${JSON.stringify(call.arguments)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(call);
+    if (result.length >= CAPTURE_TOOL_CALL_LIMIT) break;
+  }
+  return result;
+}
+function extractToolCallsFromObject(data) {
+  if (!data || typeof data !== "object") return [];
+  const calls = [];
+  const push = (name, args) => {
+    if (typeof name === "string" && name) calls.push(normalizeCapturedToolCall(name, args));
+  };
+  if (Array.isArray(data.choices)) {
+    for (const choice of data.choices) {
+      for (const call of Array.isArray(choice?.message?.tool_calls) ? choice.message.tool_calls : []) {
+        push(call?.function?.name ?? call?.name, call?.function?.arguments ?? call?.arguments);
+      }
+    }
+  }
+  if (Array.isArray(data.output)) {
+    for (const item of data.output) {
+      if (item?.type === "function_call") push(item.name, item.arguments);
+    }
+  }
+  if (Array.isArray(data.content)) {
+    for (const block of data.content) {
+      if (block?.type === "tool_use") push(block.name, block.input);
+    }
+  }
+  if (Array.isArray(data.candidates)) {
+    for (const candidate of data.candidates) {
+      for (const part of Array.isArray(candidate?.content?.parts) ? candidate.content.parts : []) {
+        if (part?.functionCall?.name) push(part.functionCall.name, part.functionCall.args);
+      }
+    }
+  }
+  return limitCapturedToolCalls(calls);
+}
+function extractToolCallsFromText(text2) {
+  if (typeof text2 !== "string" || !text2.trim()) return [];
+  try {
+    return extractToolCallsFromObject(JSON.parse(text2));
+  } catch {
+  }
+  const calls = [];
+  const openai = /* @__PURE__ */ new Map();
+  const anthropic = /* @__PURE__ */ new Map();
+  const push = (name, args) => {
+    if (typeof name === "string" && name) calls.push(normalizeCapturedToolCall(name, args));
+  };
+  for (const rawLine of text2.split("\n")) {
+    let line = rawLine.trim();
+    if (!line || line.startsWith("event:")) continue;
+    if (line.startsWith("data:")) line = line.slice(5).trim();
+    if (!line || line === "[DONE]") continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (event.type === "content_block_start" && event.content_block?.type === "tool_use") {
+      anthropic.set(event.index, { name: event.content_block.name, args: event.content_block.input });
+    } else if (event.type === "content_block_delta" && event.delta?.type === "input_json_delta") {
+      const current = anthropic.get(event.index);
+      if (current) {
+        if (typeof current.args !== "string") current.args = "";
+        current.args += event.delta.partial_json ?? "";
+      }
+    } else if (event.type === "content_block_stop") {
+      const current = anthropic.get(event.index);
+      if (current) {
+        push(current.name, current.args);
+        anthropic.delete(event.index);
+      }
+    } else if (event.type === "response.output_item.done" && event.item?.type === "function_call") {
+      push(event.item.name, event.item.arguments);
+    } else if (event.type === "response.completed" && Array.isArray(event.response?.output)) {
+      for (const item of event.response.output) {
+        if (item?.type === "function_call") push(item.name, item.arguments);
+      }
+    } else if (Array.isArray(event.choices)) {
+      const delta = event.choices[0]?.delta;
+      if (Array.isArray(delta?.tool_calls)) {
+        for (let index = 0; index < delta.tool_calls.length; index++) {
+          const part = delta.tool_calls[index];
+          if (!part) continue;
+          const key = part.index ?? index;
+          const current = openai.get(key) ?? { name: "", args: "" };
+          if (part.function?.name) current.name = part.function.name;
+          if (typeof part.function?.arguments === "string") current.args += part.function.arguments;
+          else if (part.function?.arguments && typeof part.function.arguments === "object") current.args = JSON.stringify(part.function.arguments);
+          openai.set(key, current);
+        }
+      }
+    } else if (Array.isArray(event.candidates)) {
+      for (const candidate of event.candidates) {
+        for (const part of Array.isArray(candidate?.content?.parts) ? candidate.content.parts : []) {
+          if (part?.functionCall?.name) push(part.functionCall.name, part.functionCall.args);
+        }
+      }
+    }
+  }
+  for (const current of openai.values()) {
+    if (current.name) push(current.name, current.args);
+  }
+  return limitCapturedToolCalls(calls);
+}
+function unauthorized(request, config) {
   return json(
     {
       error: {
@@ -1659,7 +3671,8 @@ function unauthorized(request) {
     },
     401,
     { "www-authenticate": 'Bearer realm="OpenCode LLM Proxy"' },
-    request
+    request,
+    config
   );
 }
 function badRequest(message, status = 400, request, code) {
@@ -2051,14 +4064,14 @@ function validateUnsupportedControls(request) {
 function deleteTimeoutMs() {
   return integerEnv("OPENCODE_LLM_PROXY_DELETE_TIMEOUT_MS", 5e3, { min: 100, max: 6e4 });
 }
-async function deleteSession(client, sessionID, keepSessions, signal) {
+async function deleteSession(client, sessionID, keepSessions, signal, timeoutMs) {
   if (keepSessions || !sessionID || typeof client.session.delete !== "function") return;
   const attempt = client.session.delete({ path: { id: sessionID }, signal });
   try {
     await Promise.race([
       attempt,
       new Promise((_, reject) => {
-        const timer = setTimeout(() => reject(new Error("session delete timed out")), deleteTimeoutMs());
+        const timer = setTimeout(() => reject(new Error("session delete timed out")), timeoutMs ?? deleteTimeoutMs());
         timer.unref?.();
         signal?.addEventListener("abort", () => {
           clearTimeout(timer);
@@ -2189,7 +4202,7 @@ async function executePrompt(client, _request, model, messages, system, callerTo
     return { content, structured, toolCalls: [], completion, request: _request, sessionID };
   } finally {
     clearGenerationControls(sessionID);
-    if (settled) await deleteSession(client, sessionID, options.keepSessions, options.signal);
+    if (settled) await deleteSession(client, sessionID, options.keepSessions, options.signal, options.deleteTimeoutMs);
   }
 }
 async function executePromptStreaming(client, model, messages, system, onChunk, callerTools = [], options = {}) {
@@ -2796,7 +4809,7 @@ async function runAgentTurn(client, model, messages, system, callerTools, onChun
     finish: toolCalls.length > 0 ? "tool_calls" : assistantInfo?.finish,
     structured: assistantInfo?.structured
   };
-  if (!errorMessage) await deleteSession(client, sessionID, options.keepSessions, options.signal);
+  if (!errorMessage) await deleteSession(client, sessionID, options.keepSessions, options.signal, options.deleteTimeoutMs);
   return result;
 }
 async function listModels(client) {
@@ -3195,10 +5208,193 @@ function geminiModelFromPath(pathname) {
 }
 var PASSTHROUGH_PATHS = /* @__PURE__ */ new Set(["/v1/chat/completions", "/v1/responses", "/v1/messages"]);
 var UPSTREAM_MODELS_TTL_MS = 6e4;
-function createProxyFetchHandler(client) {
-  const config = loadConfig();
-  const passthrough = loadPassthroughConfig();
+function createProxyFetchHandler(client, runtime = {}) {
+  const configEnv = snapshotConfigEnv();
+  const config = loadConfig(configEnv);
+  const initialFileInfo = inspectUnifiedConfigFile(configEnv);
+  let configState = {
+    path: initialFileInfo.path,
+    exists: initialFileInfo.exists,
+    error: initialFileInfo.error,
+    lastReloadAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  let configSignature = configSignatureFor(initialFileInfo, configEnv);
+  let passthroughInfo = inspectPassthroughConfig(configEnv);
+  let passthrough = passthroughInfo.config;
+  const requestLog = createRequestLog();
+  const startedAt = runtime.startedAt ?? Date.now();
   let upstreamModelsCache = null;
+  function refreshConfig(force = false) {
+    const fileInfo = inspectUnifiedConfigFile(configEnv);
+    const signature = configSignatureFor(fileInfo, configEnv);
+    if (!force && signature === configSignature) return false;
+    configSignature = signature;
+    if (fileInfo.error) {
+      configState = {
+        ...configState,
+        path: fileInfo.path,
+        exists: fileInfo.exists,
+        error: fileInfo.error,
+        lastErrorAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      return false;
+    }
+    try {
+      const next = loadConfig(configEnv);
+      Object.assign(config, next);
+      const nextPassthroughInfo = inspectPassthroughConfig(configEnv);
+      const passthroughChanged = JSON.stringify(nextPassthroughInfo.config ?? null) !== JSON.stringify(passthrough ?? null) || nextPassthroughInfo.error !== passthroughInfo.error || nextPassthroughInfo.path !== passthroughInfo.path;
+      passthroughInfo = nextPassthroughInfo;
+      passthrough = nextPassthroughInfo.config;
+      if (passthroughChanged) upstreamModelsCache = null;
+      configState = {
+        path: fileInfo.path,
+        exists: fileInfo.exists,
+        error: null,
+        lastReloadAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      return true;
+    } catch (error) {
+      configState = {
+        ...configState,
+        path: fileInfo.path,
+        exists: fileInfo.exists,
+        error: error instanceof Error ? error.message : String(error),
+        lastErrorAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      return false;
+    }
+  }
+  function describeConfigForApi() {
+    const passthroughDescription = describePassthrough(passthroughInfo);
+    const editableBaseUrl = editableUpstreamUrl(passthrough?.baseUrl);
+    return {
+      path: configState.path,
+      exists: configState.exists,
+      error: configState.error,
+      lastReloadAt: configState.lastReloadAt,
+      envOverrides: configEnvOverrides(configEnv),
+      runtimeServer: {
+        host: runtime.hostname ?? null,
+        port: runtime.port ?? null
+      },
+      config: {
+        server: { host: config.server.host, port: config.server.port },
+        auth: { required: config.tokens.length > 0, tokenCount: config.tokens.length },
+        limits: {
+          requestTimeoutMs: config.requestTimeoutMs,
+          idleTimeoutSeconds: config.idleTimeoutSeconds ?? null,
+          maxRequestBytes: config.maxRequestBytes,
+          maxConcurrentRequests: config.maxConcurrentRequests,
+          maxQueuedRequests: config.maxQueuedRequests,
+          bridgeAcquireTimeoutMs: config.bridgeAcquireTimeoutMs,
+          bridgeMaxQueue: config.bridgeMaxQueue,
+          deleteTimeoutMs: config.deleteTimeoutMs,
+          keepSessions: config.keepSessions
+        },
+        cors: {
+          origins: config.corsOrigins,
+          allowPrivateNetwork: config.allowPrivateNetwork
+        },
+        aliases: config.aliases,
+        metrics: { enabled: config.metricsEnabled },
+        remoteMedia: {
+          enabled: config.remoteMedia.enabled,
+          allowedSchemes: config.remoteMedia.allowedSchemes,
+          maxBytes: config.remoteMedia.maxBytes,
+          maxItems: config.remoteMedia.maxItems,
+          maxTotalItems: config.remoteMedia.maxTotalItems,
+          maxRedirects: config.remoteMedia.maxRedirects,
+          timeoutMs: config.remoteMedia.timeoutMs
+        }
+      },
+      passthrough: {
+        ...passthroughDescription,
+        baseUrl: editableBaseUrl.value,
+        redactedBaseUrl: passthroughDescription.baseUrl,
+        baseUrlRedacted: editableBaseUrl.redacted
+      }
+    };
+  }
+  function applyPassthroughSubmission(merged, submission) {
+    if (submission.baseUrl !== void 0) {
+      const submitted = typeof submission.baseUrl === "string" ? submission.baseUrl.trim() : submission.baseUrl;
+      const submittedRedacted = typeof submitted === "string" && submitted === redactUpstreamUrl(merged.baseUrl);
+      if (!(upstreamUrlHasHiddenParts(merged.baseUrl) && submittedRedacted)) merged.baseUrl = submitted;
+    }
+    if (submission.prefix !== void 0) merged.prefix = submission.prefix;
+    if (submission.unprefixed !== void 0) merged.unprefixed = submission.unprefixed;
+    if (submission.authHeader !== void 0) merged.authHeader = submission.authHeader;
+    if (typeof submission.apiKey === "string" && submission.apiKey.trim() !== "") merged.apiKey = submission.apiKey;
+    else if (submission.clearApiKey === true) delete merged.apiKey;
+    else if (!merged.apiKey && passthrough?.apiKey) merged.apiKey = passthrough.apiKey;
+  }
+  async function saveConfigUpdate(body) {
+    if (!isPlainObject(body)) throw new ProxyError("Request body must be a JSON object.", 400, "invalid_request");
+    const submitted = body.config;
+    if (!isPlainObject(submitted)) throw new ProxyError("'config' object is required.", 400, "invalid_request");
+    if (Object.hasOwn(submitted, "tokens")) {
+      throw new ProxyError("tokens are not editable from the dashboard; edit the config file or use OPENCODE_LLM_PROXY_TOKEN(S).", 400, "invalid_request");
+    }
+    const configPath = unifiedConfigPath(configEnv);
+    const nextDoc = readRawJsonObject(configPath);
+    for (const section of ["server", "limits", "cors", "aliases", "metrics", "remoteMedia"]) {
+      if (Object.hasOwn(submitted, section)) nextDoc[section] = submitted[section];
+    }
+    let legacyPassthroughPath = null;
+    let legacyPassthroughDoc;
+    if (Object.hasOwn(body, "passthrough")) {
+      const submission = body.passthrough;
+      const useLegacyFile = passthroughInfo.source === "env" || passthroughInfo.source === "file" && passthroughInfo.exists;
+      if (useLegacyFile) {
+        legacyPassthroughPath = passthroughInfo.path;
+        if (submission === null) {
+          legacyPassthroughDoc = null;
+        } else {
+          if (!isPlainObject(submission)) throw new ProxyError("'passthrough' must be an object or null.", 400, "invalid_request");
+          const merged = { ...readRawJsonObject(passthroughInfo.path, "Passthrough config file") };
+          applyPassthroughSubmission(merged, submission);
+          const parsed = parsePassthroughObject(merged);
+          if (parsed.error) throw new ProxyError(`passthrough: ${parsed.error}`, 400, "invalid_config");
+          legacyPassthroughDoc = merged;
+        }
+      } else if (submission === null) {
+        nextDoc.passthrough = null;
+      } else {
+        if (!isPlainObject(submission)) throw new ProxyError("'passthrough' must be an object or null.", 400, "invalid_request");
+        const merged = { ...isPlainObject(nextDoc.passthrough) ? nextDoc.passthrough : {} };
+        applyPassthroughSubmission(merged, submission);
+        const parsed = parsePassthroughObject(merged);
+        if (parsed.error) throw new ProxyError(`passthrough: ${parsed.error}`, 400, "invalid_config");
+        nextDoc.passthrough = merged;
+      }
+    }
+    try {
+      normalizeConfigFile(nextDoc);
+    } catch (error) {
+      throw new ProxyError(error instanceof Error ? error.message : String(error), 400, "invalid_config");
+    }
+    try {
+      writePrivateJsonFile(configPath, nextDoc);
+      if (legacyPassthroughPath) {
+        if (legacyPassthroughDoc === null) {
+          try {
+            unlinkSync(legacyPassthroughPath);
+          } catch (error) {
+            if (error?.code !== "ENOENT") throw error;
+          }
+        } else {
+          writePrivateJsonFile(legacyPassthroughPath, legacyPassthroughDoc);
+        }
+      }
+    } catch (error) {
+      throw new ProxyError(`Failed to write config: ${error instanceof Error ? error.message : String(error)}`, 500, "config_write_failed");
+    }
+    unifiedConfigCache = null;
+    configSignature = "";
+    refreshConfig(true);
+    return describeConfigForApi();
+  }
   async function isUpstreamModel(model) {
     if (!passthrough.unprefixed) return false;
     const now = Date.now();
@@ -3247,7 +5443,7 @@ function createProxyFetchHandler(client) {
     }
     return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
   }
-  const handleRequest = async (request) => {
+  const handleRequest = async (request, capture = {}) => {
     const url = new URL(request.url);
     const origin = request.headers.get("origin");
     if (request.method === "OPTIONS") {
@@ -3263,8 +5459,11 @@ function createProxyFetchHandler(client) {
     if (origin && !config.corsOrigins.includes("*") && !config.corsOrigins.includes(origin)) {
       return text("Origin not allowed", 403, request, config);
     }
+    if (request.method === "GET" && (url.pathname === "/ui" || url.pathname === "/ui/")) {
+      return dashboardResponse(request, config);
+    }
     if (!isAuthorized(request, config)) {
-      return unauthorized(request);
+      return unauthorized(request, config);
     }
     if (passthrough && request.method === "POST" && PASSTHROUGH_PATHS.has(url.pathname)) {
       let rawBody;
@@ -3282,6 +5481,7 @@ function createProxyFetchHandler(client) {
       } catch {
         parsedBody = void 0;
       }
+      captureRequestPayload(capture, url.pathname, parsedBody, rawBody);
       if (typeof parsedBody?.model === "string") {
         if (passthrough.prefix && parsedBody.model.startsWith(passthrough.prefix)) {
           return proxyPassthrough(
@@ -3309,7 +5509,7 @@ function createProxyFetchHandler(client) {
     let releaseSlot = () => {
     };
     let deferredCleanup = false;
-    if (request.method === "POST") {
+    if (request.method === "POST" && !url.pathname.startsWith("/api/")) {
       try {
         releaseSlot = await acquireRequestSlot(config, context.signal);
       } catch (error) {
@@ -3323,7 +5523,8 @@ function createProxyFetchHandler(client) {
       maxRequestBytes: config.maxRequestBytes,
       bridgeAcquireTimeoutMs: config.bridgeAcquireTimeoutMs,
       bridgeMaxQueue: config.bridgeMaxQueue,
-      keepSessions: config.keepSessions
+      keepSessions: config.keepSessions,
+      deleteTimeoutMs: config.deleteTimeoutMs
     };
     const streamCleanup = once(() => {
       releaseSlot();
@@ -3335,6 +5536,336 @@ function createProxyFetchHandler(client) {
       });
     });
     try {
+      if (request.method === "GET" && url.pathname === "/api/overview") {
+        const host = runtime.hostname ?? url.hostname;
+        const port = runtime.port ?? (url.port ? Number(url.port) : void 0);
+        return json({
+          name: "opencode-llm-proxy",
+          version: PROXY_VERSION,
+          startedAt: new Date(startedAt).toISOString(),
+          uptimeMs: Math.max(0, Date.now() - startedAt),
+          runtime: process.versions.bun ? `Bun ${process.versions.bun}` : `Node ${process.version}`,
+          v2: Boolean(client.v2),
+          server: { host, port },
+          loopback: isLoopbackHost(host),
+          auth: { required: config.tokens.length > 0, tokenCount: config.tokens.length },
+          aliases: config.aliases,
+          limits: {
+            maxRequestBytes: config.maxRequestBytes,
+            maxConcurrentRequests: config.maxConcurrentRequests,
+            maxQueuedRequests: config.maxQueuedRequests,
+            requestTimeoutMs: config.requestTimeoutMs,
+            keepSessions: config.keepSessions
+          },
+          metrics: { enabled: config.metricsEnabled },
+          remoteMedia: {
+            enabled: config.remoteMedia.enabled,
+            allowedSchemes: config.remoteMedia.allowedSchemes,
+            maxBytes: config.remoteMedia.maxBytes,
+            maxItems: config.remoteMedia.maxItems
+          },
+          passthrough: describePassthrough(passthroughInfo),
+          configFile: {
+            path: configState.path,
+            exists: configState.exists,
+            error: configState.error,
+            lastReloadAt: configState.lastReloadAt
+          }
+        }, 200, {}, request);
+      }
+      if (request.method === "GET" && url.pathname === "/api/models") {
+        try {
+          const models = await listModels(client);
+          return json({ models, aliases: config.aliases }, 200, {}, request);
+        } catch (error) {
+          await safeLog(client, "error", "Failed to list models for dashboard", {
+            error: error instanceof Error ? error.message : String(error)
+          });
+          return internalError("Failed to load models from OpenCode.", 500, request);
+        }
+      }
+      if (request.method === "GET" && url.pathname === "/api/requests") {
+        const requestedLimit = Number.parseInt(url.searchParams.get("limit") ?? "50", 10);
+        const limit = Number.isFinite(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 200) : 50;
+        return json({ requests: requestLog.list(limit) }, 200, {}, request);
+      }
+      const requestDetailMatch = request.method === "GET" ? url.pathname.match(/^\/api\/requests\/(\d+)$/) : null;
+      if (requestDetailMatch) {
+        const entry = requestLog.get(Number(requestDetailMatch[1]));
+        if (!entry) {
+          return json({
+            error: { message: "Request not found", type: "invalid_request_error" }
+          }, 404, {}, request);
+        }
+        return json({ request: entry }, 200, {}, request);
+      }
+      const replayMatch = request.method === "POST" ? url.pathname.match(/^\/api\/requests\/(\d+)\/replay$/) : null;
+      if (replayMatch) {
+        const entry = requestLog.get(Number(replayMatch[1]));
+        if (!entry) {
+          return json({
+            error: { message: "Request not found", type: "invalid_request_error" }
+          }, 404, {}, request);
+        }
+        const bodyless = entry.method === "GET" || entry.method === "HEAD";
+        if (!entry.body && !bodyless) {
+          return badRequest(
+            entry.bodyTruncated ? "The captured request body was too large to store and cannot be replayed." : "This request has no captured body to replay.",
+            400,
+            request,
+            "replay_unavailable"
+          );
+        }
+        let override = null;
+        try {
+          const overrideText = await readTextBody(request, config.maxRequestBytes, context.signal);
+          if (overrideText.trim()) override = JSON.parse(overrideText);
+        } catch {
+          return badRequest("Replay options must be valid JSON.", 400, request);
+        }
+        let replayBody = entry.body ?? void 0;
+        if (override && typeof override === "object" && typeof override.model === "string" && override.model.trim()) {
+          let parsed;
+          try {
+            parsed = JSON.parse(entry.body);
+          } catch {
+            parsed = null;
+          }
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            return badRequest("The captured request body is not a JSON object and cannot override the model.", 400, request);
+          }
+          parsed.model = override.model.trim();
+          replayBody = JSON.stringify(parsed);
+        }
+        const replayHeaders = new Headers();
+        if (replayBody !== void 0) replayHeaders.set("content-type", "application/json");
+        if (entry.providerOverride) replayHeaders.set("x-opencode-provider", entry.providerOverride);
+        if (entry.variant) replayHeaders.set("x-opencode-variant", entry.variant);
+        if (config.tokens.length > 0) replayHeaders.set("authorization", `Bearer ${config.tokens[0]}`);
+        const replayRequest = new Request(`${url.origin}${entry.path}${entry.search ?? ""}`, {
+          method: entry.method,
+          headers: replayHeaders,
+          body: replayBody,
+          signal: context.signal
+        });
+        const replayStarted = Date.now();
+        const replayEntry = requestLog.start({
+          time: new Date(replayStarted).toISOString(),
+          method: entry.method,
+          path: entry.path,
+          search: entry.search ?? "",
+          status: null,
+          durationMs: null,
+          streaming: false,
+          passthrough: false,
+          requestId: null,
+          model: entry.model ?? null,
+          format: entry.format ?? requestFormatLabel(entry.path),
+          stream: entry.stream ?? null,
+          messageCount: null,
+          toolNames: [],
+          providerOverride: entry.providerOverride ?? null,
+          variant: entry.variant ?? null,
+          body: null,
+          bodyTruncated: false,
+          bodyBytes: 0,
+          toolCalls: [],
+          responsePreview: null,
+          responseBytes: 0,
+          responseTruncated: false,
+          replayedFrom: entry.id
+        });
+        try {
+          const replayResponse = await handleRequest(replayRequest, { entry: replayEntry });
+          const contentType = replayResponse.headers.get("content-type");
+          const { text: responseText, truncated } = await readResponsePreview(replayResponse);
+          replayEntry.status = replayResponse.status;
+          replayEntry.durationMs = Date.now() - replayStarted;
+          replayEntry.passthrough = replayResponse.headers.get("x-opencode-passthrough") === "true";
+          replayEntry.requestId = replayResponse.headers.get("x-request-id") ?? null;
+          replayEntry.streaming = Boolean(contentType?.includes("text/event-stream") || contentType?.includes("application/x-ndjson"));
+          replayEntry.responseBytes = Buffer2.byteLength(responseText, "utf8");
+          replayEntry.responsePreview = responseText.slice(0, CAPTURE_RESPONSE_PREVIEW_CHARS);
+          replayEntry.responseTruncated = truncated;
+          replayEntry.toolCalls = extractToolCallsFromText(responseText);
+          return json({
+            ok: replayResponse.ok,
+            status: replayResponse.status,
+            contentType,
+            durationMs: replayEntry.durationMs,
+            truncated,
+            replayRequestId: replayEntry.id,
+            body: responseText
+          }, 200, {}, request);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          replayEntry.status = 500;
+          replayEntry.durationMs = Date.now() - replayStarted;
+          replayEntry.responsePreview = message.slice(0, CAPTURE_RESPONSE_PREVIEW_CHARS);
+          return json({
+            ok: false,
+            error: message,
+            replayRequestId: replayEntry.id
+          }, 500, {}, request);
+        }
+      }
+      if (request.method === "GET" && url.pathname === "/api/config") {
+        return json(describeConfigForApi(), 200, {}, request);
+      }
+      if ((request.method === "PUT" || request.method === "POST") && url.pathname === "/api/config") {
+        let body;
+        try {
+          body = await readJsonBody(request, config.maxRequestBytes, context.signal);
+        } catch (error) {
+          return badRequest(error.message, error.status ?? 400, request);
+        }
+        try {
+          const updated = await saveConfigUpdate(body);
+          return json(updated, 200, {}, request);
+        } catch (error) {
+          const status = error instanceof ProxyError ? error.status : 500;
+          return json({
+            error: {
+              message: error instanceof Error ? error.message : String(error),
+              type: "invalid_config"
+            }
+          }, status, {}, request);
+        }
+      }
+      if (request.method === "GET" && url.pathname === "/api/doctor") {
+        const host = runtime.hostname ?? url.hostname;
+        const port = runtime.port ?? (url.port ? Number(url.port) : void 0);
+        const loopback = isLoopbackHost(host);
+        const tokenConfigured = config.tokens.length > 0;
+        const checks = [];
+        if (configState.error) {
+          checks.push({
+            id: "config",
+            label: "Config file",
+            status: "warn",
+            message: `Config file error (last good config is still active): ${configState.error}`,
+            hint: configState.path
+          });
+        } else if (configState.exists) {
+          checks.push({
+            id: "config",
+            label: "Config file",
+            status: "ok",
+            message: `Loaded from ${configState.path}`,
+            hint: configState.lastReloadAt ? `Last reload: ${configState.lastReloadAt}` : void 0
+          });
+        } else {
+          checks.push({
+            id: "config",
+            label: "Config file",
+            status: "ok",
+            message: "No config file yet (using environment/defaults)",
+            hint: configState.path
+          });
+        }
+        checks.push({
+          id: "server",
+          label: "Server binding",
+          status: "ok",
+          message: `Listening on ${host}:${port} (${loopback ? "loopback only" : "reachable from the network"})`
+        });
+        checks.push({
+          id: "auth",
+          label: "Authentication",
+          status: loopback || tokenConfigured ? "ok" : "error",
+          message: tokenConfigured ? `${config.tokens.length} bearer token(s) configured` : loopback ? "No bearer token configured; loopback-only binding is allowed" : "Network exposure requires a bearer token"
+        });
+        try {
+          const models = await listModels(client);
+          checks.push({
+            id: "models",
+            label: "Models",
+            status: models.length > 0 ? "ok" : "warn",
+            message: models.length > 0 ? `${models.length} model(s) available` : "OpenCode returned no models"
+          });
+        } catch (error) {
+          checks.push({
+            id: "models",
+            label: "Models",
+            status: "error",
+            message: `Failed to load models: ${error instanceof Error ? error.message : String(error)}`
+          });
+        }
+        const aliasIssues = validateModelAliases(config.aliases);
+        const aliasCount = Object.keys(config.aliases ?? {}).length;
+        checks.push({
+          id: "aliases",
+          label: "Model aliases",
+          status: aliasIssues.length > 0 ? "warn" : "ok",
+          message: aliasIssues.length > 0 ? aliasIssues.join("; ") : aliasCount > 0 ? `${aliasCount} alias(es) configured` : "No model aliases configured"
+        });
+        if (passthroughInfo.exists && passthroughInfo.error) {
+          checks.push({
+            id: "passthrough",
+            label: "Direct upstream passthrough",
+            status: "warn",
+            message: `Passthrough disabled: ${passthroughInfo.error}`,
+            hint: passthroughInfo.path
+          });
+        } else if (passthroughInfo.config) {
+          const pt = describePassthrough(passthroughInfo);
+          checks.push({
+            id: "passthrough",
+            label: "Direct upstream passthrough",
+            status: "ok",
+            message: `Enabled${pt.prefix ? ` for prefix "${pt.prefix}"` : ""} -> ${pt.baseUrl ?? "(configured upstream)"}`,
+            hint: pt.path
+          });
+        } else {
+          checks.push({
+            id: "passthrough",
+            label: "Direct upstream passthrough",
+            status: "ok",
+            message: "Not configured (optional)",
+            hint: passthroughInfo.path
+          });
+        }
+        checks.push({
+          id: "remote-media",
+          label: "Remote media fetching",
+          status: config.remoteMedia.enabled ? "warn" : "ok",
+          message: config.remoteMedia.enabled ? `Enabled (schemes: ${config.remoteMedia.allowedSchemes.join(", ") || "none"})` : "Disabled"
+        });
+        checks.push({
+          id: "metrics",
+          label: "Prometheus metrics",
+          status: "ok",
+          message: config.metricsEnabled ? "Enabled at GET /metrics" : "Disabled (OPENCODE_LLM_PROXY_METRICS_ENABLED=false)"
+        });
+        checks.push({
+          id: "sessions",
+          label: "Temporary sessions",
+          status: config.keepSessions ? "warn" : "ok",
+          message: config.keepSessions ? "Sessions are kept after each request (OPENCODE_LLM_PROXY_KEEP_SESSIONS=true)" : "Deleted after each request"
+        });
+        return json({
+          generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+          version: PROXY_VERSION,
+          ok: checks.every((check) => check.status !== "error"),
+          checks
+        }, 200, {}, request);
+      }
+      if (request.method === "GET" && url.pathname === "/api/clients") {
+        let models = [];
+        try {
+          models = await listModels(client);
+        } catch {
+        }
+        return json(createClientSnippets(url.origin, config.tokens.length > 0, models), 200, {}, request);
+      }
+      if (url.pathname.startsWith("/api/")) {
+        return json({
+          error: {
+            message: "Not found",
+            type: "invalid_request_error"
+          }
+        }, 404, {}, request);
+      }
       if (request.method === "GET" && url.pathname === "/health") {
         return json({ healthy: true, service: "opencode-openai-proxy" }, 200, {}, request);
       }
@@ -3365,6 +5896,7 @@ function createProxyFetchHandler(client) {
         } catch (error) {
           return badRequest(error.message, error.status ?? 400, request);
         }
+        captureRequestPayload(capture, url.pathname, body);
         if (!body.model) {
           return badRequest("The 'model' field is required.", 400, request);
         }
@@ -3540,6 +6072,7 @@ data: [DONE]
         } catch (error) {
           return badRequest(error.message, error.status ?? 400, request);
         }
+        captureRequestPayload(capture, url.pathname, body);
         if (!body.model) {
           return badRequest("The 'model' field is required.", 400, request);
         }
@@ -3838,6 +6371,7 @@ data: ${JSON.stringify(data)}
         } catch (error) {
           return anthropicBadRequest(error.message, error.status ?? 400, request);
         }
+        captureRequestPayload(capture, url.pathname, body);
         if (!body.model) {
           return anthropicBadRequest("The 'model' field is required.", 400, request);
         }
@@ -4014,6 +6548,8 @@ data: ${JSON.stringify(data)}
         } catch (error) {
           return badRequest(error.message, error.status ?? 400, request);
         }
+        captureRequestPayload(capture, url.pathname, body);
+        if (capture?.entry) capture.entry.model = geminiModelName;
         if (!Array.isArray(body.contents) || body.contents.length === 0) {
           return badRequest("The 'contents' field must contain at least one item.", 400, request);
         }
@@ -4119,18 +6655,70 @@ data: ${JSON.stringify(data)}
     }
   };
   return async (request) => {
+    refreshConfig();
     const started = Date.now();
-    const response = await handleRequest(request);
+    const url = new URL(request.url);
+    const loggable = request.method !== "OPTIONS" && !url.pathname.startsWith("/api/") && url.pathname !== "/ui" && url.pathname !== "/ui/" && url.pathname !== "/favicon.ico";
+    const logEntry = loggable ? requestLog.start({
+      time: new Date(started).toISOString(),
+      method: request.method,
+      path: url.pathname,
+      search: url.search,
+      status: null,
+      durationMs: null,
+      streaming: false,
+      passthrough: false,
+      requestId: null,
+      model: null,
+      format: requestFormatLabel(url.pathname),
+      stream: null,
+      messageCount: null,
+      toolNames: [],
+      providerOverride: request.headers.get("x-opencode-provider") ?? null,
+      variant: request.headers.get("x-opencode-variant") ?? null,
+      body: null,
+      bodyTruncated: false,
+      bodyBytes: 0,
+      toolCalls: [],
+      responsePreview: null,
+      responseBytes: 0,
+      responseTruncated: false
+    }) : null;
+    const response = await handleRequest(request, logEntry ? { entry: logEntry } : {});
     const details = {
       method: request.method,
-      pathname: new URL(request.url).pathname,
+      pathname: url.pathname,
       status: response.status
     };
+    if (logEntry) {
+      logEntry.status = response.status;
+      logEntry.passthrough = response.headers.get("x-opencode-passthrough") === "true";
+      logEntry.requestId = response.headers.get("x-request-id") ?? null;
+    }
     const contentType = response.headers.get("content-type") ?? "";
     const streaming = contentType.includes("text/event-stream") || contentType.includes("application/x-ndjson");
     if (streaming && response.body) {
+      if (logEntry) logEntry.streaming = true;
       const reader = response.body.getReader();
-      const finish = once(() => getMetrics().recordHttpCompletion({ ...details, durationMs: Date.now() - started }));
+      const decoder = new TextDecoder();
+      let capturedText = "";
+      let capturedBytes = 0;
+      let totalBytes = 0;
+      let captureTruncated = false;
+      const finish = once(() => {
+        const durationMs2 = Date.now() - started;
+        getMetrics().recordHttpCompletion({ ...details, durationMs: durationMs2 });
+        if (logEntry) {
+          logEntry.durationMs = durationMs2;
+          logEntry.responseBytes = totalBytes;
+          logEntry.responseTruncated = captureTruncated;
+          const text2 = capturedText + decoder.decode();
+          if (text2) {
+            logEntry.responsePreview = text2.slice(0, CAPTURE_RESPONSE_PREVIEW_CHARS);
+            logEntry.toolCalls = extractToolCallsFromText(text2);
+          }
+        }
+      });
       const body = new ReadableStream({
         async pull(controller) {
           try {
@@ -4139,6 +6727,18 @@ data: ${JSON.stringify(data)}
               controller.close();
               finish();
             } else {
+              if (logEntry && value) {
+                totalBytes += value.byteLength;
+                if (!captureTruncated && capturedBytes < CAPTURE_STREAM_LIMIT_BYTES) {
+                  const remaining = CAPTURE_STREAM_LIMIT_BYTES - capturedBytes;
+                  const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+                  capturedText += decoder.decode(slice, { stream: true });
+                  capturedBytes += slice.byteLength;
+                  if (value.byteLength > remaining) captureTruncated = true;
+                } else if (value.byteLength > 0) {
+                  captureTruncated = true;
+                }
+              }
               controller.enqueue(value);
             }
           } catch (error) {
@@ -4156,7 +6756,23 @@ data: ${JSON.stringify(data)}
       });
       return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
     }
-    getMetrics().recordHttpCompletion({ ...details, durationMs: Date.now() - started });
+    const durationMs = Date.now() - started;
+    getMetrics().recordHttpCompletion({ ...details, durationMs });
+    if (logEntry) {
+      logEntry.durationMs = durationMs;
+      if (contentType.includes("application/json") && typeof response.clone === "function") {
+        try {
+          const clone = response.clone();
+          clone.text().then((text2) => {
+            logEntry.responseBytes = Buffer2.byteLength(text2, "utf8");
+            logEntry.responsePreview = text2.slice(0, CAPTURE_RESPONSE_PREVIEW_CHARS);
+            logEntry.toolCalls = extractToolCallsFromText(text2);
+          }).catch(() => {
+          });
+        } catch {
+        }
+      }
+    }
     return response;
   };
 }
@@ -4165,14 +6781,19 @@ async function startProxyServer(client) {
   if (state.started) {
     return null;
   }
-  const hostname = process.env.OPENCODE_LLM_PROXY_HOST ?? "127.0.0.1";
-  const port = Number.parseInt(process.env.OPENCODE_LLM_PROXY_PORT ?? "4010", 10);
+  let hostname;
+  let port;
   let config;
   try {
+    const fileInfo = inspectUnifiedConfigFile();
+    if (fileInfo.error) {
+      throw new ProxyError(`Invalid config file ${fileInfo.path}: ${fileInfo.error}`, 500, "invalid_config");
+    }
     config = loadConfig();
+    hostname = config.server.host;
+    port = config.server.port;
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new ProxyError("Proxy port must be between 1 and 65535.", 500, "invalid_config");
-    const normalizedHost = hostname.replace(/^\[|\]$/g, "");
-    const loopback = normalizedHost === "localhost" || normalizedHost === "::1" || normalizedHost.startsWith("127.") || normalizedHost.startsWith("::ffff:127.");
+    const loopback = isLoopbackHost(hostname);
     if (!loopback && config.tokens.length === 0) {
       throw new ProxyError("A bearer token is required when binding beyond loopback.", 500, "invalid_config");
     }
@@ -4188,7 +6809,7 @@ async function startProxyServer(client) {
       hostname,
       port,
       idleTimeout: resolveIdleTimeoutSeconds(config),
-      fetch: createProxyFetchHandler(client)
+      fetch: createProxyFetchHandler(client, { hostname, port, startedAt: Date.now() })
     });
   } catch (error) {
     await safeLog(client, "warn", "OpenAI proxy server failed to start", {
@@ -4204,7 +6825,7 @@ async function startProxyServer(client) {
   await safeLog(client, "info", "OpenAI proxy server started", {
     hostname,
     port,
-    protected: Boolean(process.env.OPENCODE_LLM_PROXY_TOKEN)
+    protected: config.tokens.length > 0
   });
   return server;
 }
@@ -4269,6 +6890,7 @@ export {
   index_default as default,
   extractAssistantText,
   extractGeminiSystemInstruction,
+  extractToolCallsFromText,
   geminiSchemaToJsonSchema,
   mapFinishReason,
   mapFinishReasonToAnthropic,

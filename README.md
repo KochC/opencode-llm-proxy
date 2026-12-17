@@ -69,8 +69,12 @@ See also: [Security](docs/security.md) · [Comparisons](docs/comparisons.md) · 
 
 - [Why](#why)
 - [Quickstart](#quickstart)
+- [Dashboard](#dashboard)
+  - [TUI command](#tui-command)
 - [Install](#install)
 - [Configuration](#configuration)
+  - [Unified config file](#unified-config-file)
+  - [Environment variables](#environment-variables)
   - [Direct upstream passthrough](#direct-upstream-passthrough)
 - [Tool calling](#tool-calling)
 - [Using with SDKs and tools](#using-with-sdks-and-tools)
@@ -126,6 +130,8 @@ opencode
 
 This package is an OpenCode plugin, not a standalone server. It intentionally has no `npm start` command; load it through OpenCode as shown above.
 
+Open the built-in dashboard at [http://127.0.0.1:4010/ui](http://127.0.0.1:4010/ui) while OpenCode is running.
+
 Send a request:
 
 ```bash
@@ -136,6 +142,39 @@ curl http://127.0.0.1:4010/v1/chat/completions \
     "messages": [{"role": "user", "content": "Hello!"}]
   }'
 ```
+
+---
+
+## Dashboard
+
+The proxy serves a self-contained web dashboard at `http://127.0.0.1:4010/ui` (or the host/port you configured). It has no external assets, fonts, or CDN dependencies.
+
+- **Overview** — version, backend (OpenCode V1/V2), uptime, bind/auth mode, limits, toggles, metrics link, config-file health, and passthrough status with secrets redacted.
+- **Playground** — send streaming OpenAI Chat Completions requests through the proxy using any model or alias, and inspect tool calls, usage, and finish reason.
+- **Models & aliases** — browse OpenCode's configured models and see alias/fallback mappings.
+- **Requests** — in-memory ring buffer of recent proxied traffic (method, path, status, duration, model, format, stream/passthrough flags). Click **Inspect** to see the captured request body, response preview, requested tools, and extracted tool calls, or **Replay** the request (optionally overriding the model). Dashboard and `/api/*` calls are excluded; replays are logged as new requests.
+- **Clients** — generated copy-paste snippets for cURL, OpenAI SDK (JS/Python), Anthropic SDK, Google Generative AI SDK, and Claude Code environment variables, built for the current proxy origin.
+- **Settings** — edit the unified config file (limits, CORS, aliases, metrics, remote media) and direct-upstream passthrough from the browser. Saving validates first, writes atomically with mode `600`, and hot-reloads everything except server host/port (which need a restart). Bearer tokens stay hidden and are edited in the file or environment.
+- **Doctor** — quick diagnostics for binding, auth, model discovery, alias validity, config-file validity, passthrough config validity, remote media, metrics, and temporary sessions.
+
+Authentication behavior:
+
+- `GET /ui` serves only the static dashboard shell; it contains no configuration or secrets and is reachable without a token so a browser can load it and prompt for one.
+- Every `/api/*` endpoint used by the dashboard requires the same `Authorization: Bearer <token>` as the rest of the proxy.
+- When a token is configured, the dashboard prompts for it and keeps it in `sessionStorage` for the current browser tab only.
+- Client snippets use a `<YOUR_PROXY_TOKEN>` placeholder and never include the configured token. Passthrough API keys, URL credentials, and query strings are never returned by the API; hidden upstream URL parts are preserved when an untouched Settings form is saved.
+
+### TUI command
+
+The package exposes a `./tui` entrypoint for OpenCode versions with TUI plugin support. When the plugin is loaded, it registers the `/llm-proxy` command (alias `/llmproxy`) and a command-palette entry:
+
+- `/llm-proxy` — open the dashboard in your browser.
+- `/llm-proxy url` — show the dashboard URL without opening a browser.
+- `/llm-proxy status` — check the proxy overview (including auth status, backend, and passthrough state) and show a color-coded toast.
+
+The TUI also shows a live status indicator in the home footer, prompt footer, and at the top of the session sidebar (`● LLM proxy connected`, `○ LLM proxy offline`, `● LLM proxy auth`, or `! LLM proxy config`). It refreshes every 8 seconds and when `/llm-proxy status` runs.
+
+The command reads the same host, port, token, and config-file environment variables. The token is sent only to the local proxy's `/api/overview` endpoint for the status check.
 
 ---
 
@@ -180,8 +219,58 @@ curl -o .opencode/plugins/llm-proxy.js \
 
 ## Configuration
 
+### Unified config file
+
+Settings can live in one JSON file at `~/.config/opencode/llm-proxy.json` (override with `OPENCODE_LLM_PROXY_CONFIG`). The file is optional; defaults apply when it is missing. Add `$schema` for editor validation/autocomplete against [`llm-proxy.schema.json`](llm-proxy.schema.json):
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/KochC/opencode-llm-proxy/main/llm-proxy.schema.json",
+  "server": { "host": "127.0.0.1", "port": 4010 },
+  "tokens": ["a-long-random-token"],
+  "limits": {
+    "requestTimeoutMs": 120000,
+    "maxRequestBytes": 33554432,
+    "maxConcurrentRequests": 8,
+    "maxQueuedRequests": 32,
+    "keepSessions": false
+  },
+  "cors": {
+    "origins": ["http://localhost:3000"],
+    "allowPrivateNetwork": false
+  },
+  "aliases": {
+    "fast": "github-copilot/claude-sonnet-4.6",
+    "fallback-chain": ["anthropic/claude-3-5-sonnet", "openai/gpt-4o"]
+  },
+  "metrics": { "enabled": false },
+  "remoteMedia": {
+    "enabled": false,
+    "allowedSchemes": ["https"],
+    "maxBytes": 1048576,
+    "maxItems": 4
+  },
+  "passthrough": {
+    "baseUrl": "https://upstream.example.com",
+    "prefix": "upstream/",
+    "unprefixed": false,
+    "apiKey": "optional-upstream-key",
+    "authHeader": "authorization"
+  }
+}
+```
+
+- **Validation:** unknown fields and invalid types/ranges are rejected as a whole rather than partially applied.
+- **Precedence:** environment variables override config-file values. Tokens are the exception: `OPENCODE_LLM_PROXY_TOKEN`, `OPENCODE_LLM_PROXY_TOKENS`, and file `tokens` are combined (deduplicated) so you can rotate credentials without downtime. Environment variables are snapshotted at plugin start; file changes are picked up without a restart.
+- **Hot reload:** valid edits to limits, CORS, aliases, metrics, remote media, tokens, and passthrough are applied on the next request. `server.host`/`server.port` changes require a restart. Invalid edits keep the last good config active and surface the error in Dashboard Overview, Settings, Doctor, `/api/overview`, and `/api/config`.
+- **Secrets:** files written by the dashboard/API use mode `600` and atomic rename. Tokens are never returned by the API, and passthrough API keys are write-only (`apiKeyConfigured` is reported instead). Keep the file local and out of version control.
+- **Passthrough fallback:** the legacy `~/.config/opencode/llm-proxy-passthrough.json` (or `OPENCODE_LLM_PROXY_PASSTHROUGH_CONFIG`) still works when the unified file omits the `passthrough` key. An explicit `OPENCODE_LLM_PROXY_PASSTHROUGH_CONFIG` path takes precedence over the unified `passthrough` section. Setting `"passthrough": null` in the unified file disables passthrough and ignores the legacy default file.
+
+### Environment variables
+
 | Variable | Default | Description |
 |---|---|---|
+| `OPENCODE_LLM_PROXY_CONFIG` | `~/.config/opencode/llm-proxy.json` | Path to the unified JSON config file. |
 | `OPENCODE_LLM_PROXY_HOST` | `127.0.0.1` | Bind address. `0.0.0.0` to expose on LAN or Docker. |
 | `OPENCODE_LLM_PROXY_PORT` | `4010` | TCP port. |
 | `OPENCODE_LLM_PROXY_TOKEN` | _(unset)_ | Single accepted bearer token. A token is required when binding beyond loopback. |
@@ -223,7 +312,7 @@ When an upstream call fails, the error names the reason the provider gave (for e
 
 For clients that already speak an upstream's native API, the proxy can forward requests **verbatim** instead of running them through an OpenCode session and tool bridge. This preserves the upstream's own streaming, tool-call, and error behavior.
 
-Create a local config file (`~/.config/opencode/llm-proxy-passthrough.json` by default, or point `OPENCODE_LLM_PROXY_PASSTHROUGH_CONFIG` at another path):
+Put the settings in the `passthrough` section of the [unified config file](#unified-config-file), or create a dedicated local config file (`~/.config/opencode/llm-proxy-passthrough.json` by default, or point `OPENCODE_LLM_PROXY_PASSTHROUGH_CONFIG` at another path):
 
 ```json
 {
@@ -244,7 +333,7 @@ Create a local config file (`~/.config/opencode/llm-proxy-passthrough.json` by d
 - The request body is read with the `OPENCODE_LLM_PROXY_MAX_REQUEST_BYTES` cap **before** forwarding (HTTP 413 when exceeded), including for requests that end up on the normal OpenCode-backed path.
 - Passthrough requests bypass the proxy's concurrency queue and request timeout; the upstream's own limits apply.
 - Responses carry `x-opencode-passthrough: true`.
-- The file is read at plugin start. Keep it local and mode `600`; it may contain an internal endpoint or credential. The default path is outside the repository, and `llm-proxy-passthrough.json` is git-ignored.
+- Passthrough settings are hot-reloaded when the file changes. An invalid dedicated passthrough file disables passthrough and shows the error in the dashboard and doctor; an invalid unified config file keeps the last good config (including passthrough) active and reports the error. Keep the file local and mode `600`; it may contain an internal endpoint or credential. The default path is outside the repository, and `llm-proxy-passthrough.json` is git-ignored.
 
 Requests for models that match neither rule continue through the normal OpenCode-backed path.
 
@@ -583,6 +672,36 @@ x-opencode-provider: anthropic
 ```json
 { "healthy": true, "service": "opencode-openai-proxy" }
 ```
+
+### GET /ui
+Serves the static dashboard HTML shell. When bearer tokens are configured this is the only route served without authentication; it contains no configuration or secrets, and every `/api/*` call it makes requires the normal `Authorization` header.
+
+### GET /api/overview
+Authenticated. Returns version, server binding, auth mode, configured aliases, limits, metrics/remote-media settings, config-file path/error/last reload, and redacted passthrough status (`apiKey` is reported only as configured/not set; URL credentials and query strings are stripped).
+
+### GET /api/models
+Authenticated. Returns `{ "models": [...], "aliases": {...} }` using the same model data as `/v1/models`.
+
+### GET /api/requests
+Authenticated. Returns recent proxied requests from an in-memory ring buffer (last 200), newest first. Optional `?limit=` from 1 to 200 (default 50). Dashboard and `/api/*` requests are excluded. Each summary includes method, path, status, duration, model, format, stream flag, message count, requested tool names, extracted tool calls, streaming/passthrough flags, request ID, and `hasBody`/`hasResponsePreview` boolean flags. Full request bodies and response previews are omitted from the list.
+
+### GET /api/requests/:id
+Authenticated. Returns the full captured request entry: `body` (captured up to 128 KiB), `responsePreview` (up to 8,000 characters), `toolCalls` (up to 32 extracted calls with parsed arguments), `replayedFrom` for replays, and all summary fields.
+
+### POST /api/requests/:id/replay
+Authenticated. Re-sends a captured request through the proxy and returns `{ "ok", "status", "contentType", "durationMs", "truncated", "replayRequestId", "body" }`. The optional JSON body may contain `{ "model": "provider/model" }` to override the original model. The replay body is returned up to 200,000 characters; the re-run is logged as a new request with `replayedFrom` set to the original id. GET/HEAD requests and POST requests whose captured body was too large to store can be replayed only when a body is available or not required.
+
+### GET /api/config
+Authenticated. Returns the effective configuration, config-file path and validation error (if any), active environment override names, limits, CORS, aliases, metrics/remote-media settings, and passthrough settings with secrets redacted. If a passthrough `baseUrl` contains credentials or a query string, `baseUrl` is redacted and `baseUrlRedacted` is `true`; hidden parts are preserved when saving without changing that field.
+
+### PUT /api/config (or POST /api/config)
+Authenticated. Validates and atomically writes JSON config updates (mode `600`), then hot-reloads. Body shape: `{ "config": { "server"?, "limits"?, "cors"?, "aliases"?, "metrics"?, "remoteMedia"? }, "passthrough"?: { "baseUrl", "prefix", "unprefixed", "authHeader", "apiKey"?, "clearApiKey"? } | null }`. Sections omitted from `config` are left unchanged. `tokens` cannot be edited here; edit the config file or environment. Invalid JSON/config returns `400` without overwriting the existing file, including when the current config file is syntactically invalid. Setting `passthrough` to `null` disables and removes the active legacy passthrough file when that file is the source, or stores `null` in the unified file.
+
+### GET /api/doctor
+Authenticated. Runs diagnostics for config-file validity, server binding, authentication, model discovery, alias validation, passthrough config validity, remote media, Prometheus metrics, and temporary-session handling. Returns `{ "ok": bool, "version": ..., "generatedAt": ..., "checks": [{ "id", "label", "status", "message", "hint"? }] }` where `status` is `ok`, `warn`, or `error`.
+
+### GET /api/clients
+Authenticated. Returns copy-paste client snippets generated for the request's origin. When auth is configured, snippets use `<YOUR_PROXY_TOKEN>` rather than the real token.
 
 ### GET /v1/models
 Returns all models from all configured providers in OpenAI list format.

@@ -20,6 +20,7 @@ export default [
         Headers: "readonly",
         URL: "readonly",
         TextEncoder: "readonly",
+        TextDecoder: "readonly",
         ReadableStream: "readonly",
         AbortController: "readonly",
         AbortSignal: "readonly",
