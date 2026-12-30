@@ -5025,6 +5025,8 @@ function createModelResponse(models) {
       created: 0,
       owned_by: model.providerID,
       root: model.id,
+      context_length: model.limit.context,
+      max_tokens: model.limit.output,
       x_opencode: {
         name: model.name,
         status: model.status,
